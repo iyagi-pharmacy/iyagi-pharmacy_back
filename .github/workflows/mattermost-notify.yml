@@ -24,11 +24,24 @@ jobs:
           fi
 
           payload=$(jq -c '
-            if .pull_request then
-              {text: ("새 PR: " + .pull_request.title + "\n" + .pull_request.html_url)}
+            (if .pull_request then
+              {kind: "PR", item: .pull_request}
             else
-              {text: ("새 이슈: " + .issue.title + "\n" + .issue.html_url)}
-            end
+              {kind: "이슈", item: .issue}
+            end)
+            | {
+                text: (
+                  "**[BACK] 새 " + .kind + " #" + (.item.number | tostring) + "**\n"
+                  + .item.title + "\n"
+                  + "작성자: " + .item.user.login + "\n"
+                  + .item.html_url + "\n\n"
+                  + (if (.item.body // "") == "" then
+                      "_작성된 본문이 없어요._"
+                    else
+                      .item.body
+                    end)
+                )
+              }
           ' "$GITHUB_EVENT_PATH")
 
           curl --fail --silent --show-error --max-time 15 \
