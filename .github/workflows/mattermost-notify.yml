@@ -1,0 +1,37 @@
+name: Mattermost 알림
+
+on:
+  issues:
+    types: [opened]
+  pull_request_target:
+    types: [opened]
+
+permissions: {}
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Mattermost에 메시지 보내기
+        env:
+          MATTERMOST_WEBHOOK_URL: ${{ secrets.MATTERMOST_WEBHOOK_URL }}
+        run: |
+          set -euo pipefail
+
+          if [[ -z "$MATTERMOST_WEBHOOK_URL" ]]; then
+            echo "::error::MATTERMOST_WEBHOOK_URL Secret을 설정하세요."
+            exit 1
+          fi
+
+          payload=$(jq -c '
+            if .pull_request then
+              {text: ("새 PR: " + .pull_request.title + "\n" + .pull_request.html_url)}
+            else
+              {text: ("새 이슈: " + .issue.title + "\n" + .issue.html_url)}
+            end
+          ' "$GITHUB_EVENT_PATH")
+
+          curl --fail --silent --show-error --max-time 15 \
+            --header 'Content-Type: application/json' \
+            --data "$payload" \
+            "$MATTERMOST_WEBHOOK_URL"
