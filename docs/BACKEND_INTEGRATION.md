@@ -1,0 +1,270 @@
+# AI약이 프론트엔드-백엔드 연동 가이드
+
+이 문서는 `iyagi-pharmacy_front` 목업을 기준으로 백엔드 서버와 API를 구현하는 개발자 또는 AI를 위한 계약 초안이다. 현재 화면은 Vue 3의 로컬 목 데이터로 동작하며 실제 인증, 파일 저장, 결제, 지도, AI/DUR 조회는 연결되지 않았다.
+
+## 1. 실행과 주요 코드
+
+```bash
+npm ci
+npm run dev
+npm run build
+```
+
+- 라우터: `src/router/index.ts`
+- 공통 계약 타입: `src/types/contracts.ts`
+- 목 데이터: `src/data/mockData.ts`
+- 소비자 예약 상태 UI: `src/views/ReservationDetailView.vue`
+- 약국 담당자 상태 처리 UI: `src/views/StaffReservationView.vue`
+- AI 대화 UI: `src/views/ConsultView.vue`
+- 회원가입 단계 UI: `src/views/SignupView.vue`
+
+## 2. 역할과 접근 권한
+
+| 역할 | 허용 범위 |
+|---|---|
+| `CONSUMER` | 본인 프로필, 본인·가족 복약 정보, 본인 AI 대화, 본인 예약·결제·채팅 |
+| `PHARMACY_STAFF` | `pharmacies.staff_user_id`로 연결된 소속 약국의 예약·처방전·채팅 |
+
+모든 상세 API는 URL의 ID만 신뢰하지 말고 로그인 사용자와 자원 소유권을 서버에서 검증한다. 권한 없는 요청은 `403`, 존재하지 않거나 노출하면 안 되는 자원은 정책에 따라 `404`를 반환한다.
+
+## 3. 프론트 라우트와 필요한 서버 데이터
+
+| 경로 | 화면 | 핵심 데이터/상태 |
+|---|---|---|
+| `/` | 소비자 홈 | 진행 중 예약, 가까운 제휴 약국, 다음 복약 알림 |
+| `/login` | 소비자 로그인 | 기본 로그인, 소셜 로그인 진입 |
+| `/signup` | 단계형 회원가입 | 계정, 프로필 사진, 나이·성별, 연락처·지역, 약관 2종, 소셜 추가정보 |
+| `/mypage` | 마이페이지 | 계정·프로필, 제휴 신청 및 상태 |
+| `/pharmacies` | 약국 검색·지도 | 검색어, 운영 중, 픽업 가능, 위치, 선택 약국 |
+| `/pharmacies/:id` | 약국 상세 | 운영시간, 제휴 상태, 픽업 가능 여부 |
+| `/pickup/:pharmacyId?` | 픽업 신청 | 경로로 선택한 약국, 처방전 1개, 픽업 시각, 메모, 테스트 결제 |
+| `/pickup/error` | 신청 실패/권한 오류 | 결제 실패, 입력 유지 재시도, 접근 불가 안내 |
+| `/reservations` | 내 예약 | 상태 필터, 페이지 이동 |
+| `/reservations/:id` | 소비자 예약 상세 | 처방전, 결제, 진행 상태, 추가 요청, 채팅 진입 |
+| `/chat/:id` | 소비자 예약 채팅 | 예약당 단일 채팅방, 메시지 이력 |
+| `/medications` | 본인·가족 복용약 | 프로필별 활성 약, 다음 알림 |
+| `/medications/new` | 복용약 등록 | 공식 품목 또는 직접 입력, 복용 기간, 처방 일수, 유통기한 |
+| `/medications/:id` | 복용약 상세 | 복용 정보와 공식 품목 정보 구분 |
+| `/medications/:id/edit` | 복용약 수정 | 소유권 검증 후 수정 |
+| `/reminders` | 알림 목록 | 대상·종류·현지시각·요일·활성 여부 |
+| `/reminders/new` | 알림 등록 | 복용약 연결, 종류, 시간대, 반복 요일 |
+| `/reminders/:id/edit` | 알림 수정 | 활성/비활성과 다음 발송 시각 재계산 |
+| `/consult` | AI 상담 | 증상·사진·병용 대화와 후속 질문 |
+| `/consult/history` | 이전 대화 | 사용자별 대화 목록과 재진입 |
+| `/drugs/:id` | 의약품 상세 | 공식 품목, 효능, 용법, 주의, 부작용, 출처 |
+| `/staff/login` | 약국 담당자 로그인 | 소속 약국 담당 계정 인증 |
+| `/staff` | 담당 약국 예약 목록 | 상태 필터, 페이지 이동, 업무 현황 |
+| `/staff/reservations/:id` | 담당자 예약 상세 | 처방전 확인, 확정, 현장 결제, 픽업 완료 |
+| `/staff/chat/:id` | 약국 예약 채팅 | 소속 약국 예약의 메시지 이력 |
+
+### 목업의 ID 및 상태 연결 규칙
+
+- `src/data/mockData.ts`가 약국, 예약, 복용약, 알림, AI 대화의 공용 목 데이터 원본이다. 목록에서 선택한 `id`를 상세·수정·채팅 경로까지 유지한다.
+- 유효하지 않은 약국·예약·복용약·알림 ID는 임의의 첫 항목으로 대체하지 않고 찾을 수 없음 상태를 표시한다. 실제 서버도 권한 정책에 따라 `404` 또는 `403`을 반환해야 한다.
+- 예약 상태는 예약별로 관리하며 `PENDING`에서만 확정할 수 있다. 담당자 목록, 상세, 채팅은 같은 예약 상태와 약국 정보를 사용한다.
+- 현장 결제 금액은 완료 요청에 포함되며 완료 화면은 서버가 저장해 반환한 값을 표시한다.
+- 복용 완료 목업 기록은 `profileId + medicationId + scheduleDate` 단위다. 백엔드는 사용자와 복약 프로필 소유권을 추가로 검증한다.
+- `/consult?conversationId=:id`는 기존 대화의 유형과 순서가 보존된 메시지를 복원한다. 약 상세 왕복에도 같은 `conversationId`를 전달한다.
+- 사진 상담 목업은 선택 파일명과 식별 후보를 대화에 표시한다. 실제 파일 저장 키, 분석 결과 카드의 영속화 범위는 API 계약에서 확정한다.
+- 아이디 기억하기는 `iyagi.rememberedLoginId` 키를 사용하는 클라이언트 편의 기능이며 비밀번호나 세션 토큰을 저장하지 않는다.
+
+## 4. 데이터 모델과 ERD 매핑
+
+공통 기본키는 `id`이며 시간은 ISO-8601 UTC로 전송하고 화면에서 현지 시간으로 변환한다.
+
+1. `users`: 로그인 ID, 이메일, 비밀번호 해시, 이름, 닉네임, 나이, 성별, 전화번호, 지역, 역할, 프로필 이미지 키.
+2. `user_social_accounts`: 사용자와 OAuth 제공자·subject 연결. `(provider, provider_subject)` 고유.
+3. `user_sessions`: 세션 토큰 해시, 만료·철회 시각.
+4. `pharmacies`: 담당 사용자, 위치·운영시간·제휴 상태·자격증 저장 키.
+5. `pickup_reservations`: 소비자, 약국, 픽업 시각, 처방전 저장 키, 상태와 확정·완료 시각.
+6. `payments`: 예약, 테스트 결제 시도 키, 금액, 결제·환불 상태.
+7. `pickup_chat_rooms`: 예약 고유 FK. 예약당 최대 한 개.
+8. `pickup_chat_messages`: 채팅방, 발신자, 내용, 전송 시각.
+9. `medication_profiles`: 소유 사용자, 본인·가족 이름과 관계.
+10. `user_medications`: 프로필, 선택적 공식 품목, 직접 입력명, 복용 기간, 처방 일수, 유통기한, 상태.
+11. `medication_reminders`: 복용약, 알림 종류, 현지 시각, 시간대, 요일 마스크, 다음 발송 시각, 활성 여부.
+12. `drug_products`: 공식 품목 코드와 허가 정보, 낱알 식별, 사용기간, 공식 출처.
+13. `dur_interactions`: 두 공식 품목, DUR 규칙 코드, 근거, 출처, 갱신 시각.
+14. `ai_conversations`: 사용자, 상담 유형, 순서가 보존된 메시지, 생성·갱신 시각.
+15. `user_consents`: 사용자, 약관 종류, 문서 버전, 동의 시각.
+
+프론트 초안 타입은 `src/types/contracts.ts`에 있으며 API 스키마가 확정되면 해당 파일을 단일 기준으로 갱신한다.
+
+## 5. 상태와 핵심 불변 조건
+
+### 예약
+
+정상 전이:
+
+```text
+PENDING -> CONFIRMED -> COMPLETED
+```
+
+- 승인된 제휴 약국에만 신청할 수 있다.
+- 예약에는 전자처방전 파일이 정확히 한 개 필요하다.
+- `CONFIRMED` 전이는 채팅방 생성과 같은 DB 트랜잭션에서 처리한다.
+- `pickup_chat_rooms.reservation_id`는 고유해야 한다.
+- 중복 확정 요청은 멱등 처리하거나 명확한 `409`를 반환한다.
+- 완료된 예약을 다시 확정하거나 완료할 수 없다.
+
+### 결제
+
+```text
+READY -> PAID | FAILED
+PAID -> REFUNDED
+```
+
+- 결제 시도 키는 멱등 키로 사용한다.
+- 테스트 결제 실패 시 예약 신청 화면의 처방전·약국·픽업 시각·메모를 클라이언트가 복원할 수 있어야 한다.
+- 환불 정책과 예약 종료 후 조건은 미확정이므로 구현 전에 확정한다.
+
+### 약국 제휴
+
+```text
+PENDING -> APPROVED | REJECTED
+```
+
+약국당 담당 계정은 하나이며 담당자 발급·소속 검증 방식은 서버 정책 확정이 필요하다.
+
+## 6. 권장 REST API
+
+실제 URI 명명은 서버 규칙에 맞게 조정할 수 있으나 자원 경계와 권한은 유지한다.
+
+### 인증·사용자
+
+```text
+POST   /api/auth/login
+POST   /api/auth/logout
+POST   /api/auth/signup
+GET    /api/auth/social/{provider}/authorize
+POST   /api/auth/social/{provider}/complete
+GET    /api/users/me
+PATCH  /api/users/me
+POST   /api/users/me/profile-image
+GET    /api/users/me/consents
+POST   /api/users/me/consents
+```
+
+회원가입 요청에는 `loginId`, `email`, `password`, `fullName`, `nickname`, `age`, `gender`, `phoneNumber`, `regionCode`, 약관 종류별 `documentVersion`이 필요하다. 소셜 가입은 제공자가 전달하지 않은 필드만 추가 입력한다.
+
+### 약국
+
+```text
+GET    /api/pharmacies?query=&openNow=&pickupAvailable=&lat=&lng=&page=
+GET    /api/pharmacies/{pharmacyId}
+POST   /api/pharmacy-partnerships
+GET    /api/pharmacy-partnerships/me
+```
+
+### 소비자 예약·결제
+
+```text
+POST   /api/reservations                    multipart/form-data
+GET    /api/reservations/me?status=&page=
+GET    /api/reservations/{reservationId}
+POST   /api/reservations/{reservationId}/payments/test
+```
+
+예약 생성은 `pharmacyId`, `pickupAt`, `requestMemo`, `prescription`을 받는다. 결제와 예약 생성 순서, 보상 처리 정책을 서버에서 명시한다.
+
+### 약국 담당자
+
+```text
+GET    /api/staff/reservations?status=&page=
+GET    /api/staff/reservations/{reservationId}
+POST   /api/staff/reservations/{reservationId}/confirm
+POST   /api/staff/reservations/{reservationId}/reject
+POST   /api/staff/reservations/{reservationId}/complete
+```
+
+`confirm`은 예약 상태 변경과 채팅방 생성을 하나의 트랜잭션으로 처리한다. `complete`는 선택적 `onSitePaymentAmount`를 받는다.
+
+### 예약 채팅
+
+```text
+GET    /api/reservations/{reservationId}/chat-room
+GET    /api/chat-rooms/{roomId}/messages?cursor=
+POST   /api/chat-rooms/{roomId}/messages
+POST   /api/chat-rooms/{roomId}/read
+```
+
+실시간 전송은 WebSocket/SSE를 추가할 수 있지만 저장·권한 검증은 REST와 동일한 서비스 계층을 사용한다.
+
+### 복약 관리
+
+```text
+GET    /api/medication-profiles
+POST   /api/medication-profiles
+PATCH  /api/medication-profiles/{profileId}
+GET    /api/medication-profiles/{profileId}/medications
+POST   /api/medication-profiles/{profileId}/medications
+GET    /api/medications/{medicationId}
+PATCH  /api/medications/{medicationId}
+GET    /api/medications/{medicationId}/reminders
+POST   /api/medications/{medicationId}/reminders
+PATCH  /api/reminders/{reminderId}
+```
+
+요일은 프론트의 배열 또는 서버의 `weekdays_mask` 중 하나로 계약을 확정한다. 시간대와 현지 시각을 함께 저장하고 `next_trigger_at`은 서버에서 계산한다.
+
+### 공식 약 정보·AI
+
+```text
+GET    /api/drugs?query=&page=
+GET    /api/drugs/{drugId}
+POST   /api/drugs/identify-photo            multipart/form-data
+POST   /api/dur/interactions/check
+GET    /api/ai/conversations?page=
+POST   /api/ai/conversations
+GET    /api/ai/conversations/{conversationId}
+POST   /api/ai/conversations/{conversationId}/messages
+```
+
+- 증상, 사진 식별, 병용 확인은 모두 `ai_conversations`의 같은 메시지 스트림으로 후속 질문을 이어간다.
+- 증상 상담 결과는 일반의약품 후보와 공식 출처를 포함한다.
+- 사진 식별은 후보와 확신도, 식별 근거를 포함하되 확정 진단처럼 표현하지 않는다.
+- 병용 확인은 자유 텍스트가 아니라 정확히 매칭된 `drugProductId` 두 개로 DUR을 조회한다.
+- 활성 복용약을 AI 문맥에 사용할 경우 서버에서 본인 소유권을 확인한다.
+
+## 7. 공통 응답과 오류
+
+권장 성공 응답:
+
+```json
+{
+  "data": {},
+  "meta": { "requestId": "..." }
+}
+```
+
+권장 오류 응답:
+
+```json
+{
+  "code": "RESERVATION_INVALID_STATUS",
+  "message": "현재 상태에서는 예약을 확정할 수 없습니다.",
+  "fieldErrors": {
+    "pickupAt": "운영시간 내 시각을 선택해 주세요."
+  }
+}
+```
+
+HTTP 상태는 `400` 입력 오류, `401` 미인증, `403` 권한 없음, `404` 자원 없음, `409` 중복·상태 충돌, `422` 처리 불가, `500` 서버 오류를 기본으로 사용한다.
+
+## 8. 파일·보안·미확정 항목
+
+- 처방전, 프로필 이미지, 약사 자격증은 DB에 바이너리를 넣지 않고 저장소 키를 보관한다.
+- 업로드 시 MIME, 크기, 확장자, 악성 파일을 서버에서 검증한다.
+- 처방전 URL은 짧은 만료시간의 서명 URL 또는 인증 스트리밍으로 제공한다.
+- 비밀번호는 단방향 해시로 저장하고 세션 원문 토큰은 저장하지 않는다.
+- 자동 로그인 기간, 제휴 심사·담당자 발급, 취소·환불, 예약 종료 후 채팅 접근, AI 첨부·결과 복원은 미확정이다. 구현 전에 API 계약에 명시한다.
+
+## 9. 백엔드 구현 완료 조건
+
+- 소비자는 다른 사용자의 예약·대화·복약 정보에 접근할 수 없다.
+- 약국 담당자는 다른 약국 예약에 접근할 수 없다.
+- 예약 중복 확정에서도 채팅방은 한 개만 존재한다.
+- 결제 실패 시 재시도 가능한 데이터가 유지된다.
+- 모든 목록 API는 페이지 또는 커서 규칙이 일관된다.
+- 상태 enum과 오류 코드는 프론트 `src/types/contracts.ts`와 동기화된다.
+- OpenAPI 문서를 생성하고 프론트 API 클라이언트가 그 계약을 기준으로 교체될 수 있어야 한다.
