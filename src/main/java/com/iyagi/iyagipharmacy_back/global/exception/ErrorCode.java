@@ -12,7 +12,10 @@ public enum ErrorCode {
     // 가입 화면에서 관련 입력 항목의 오류를 구분하는 코드다.
     SIGNUP_DUPLICATE_LOGIN_ID(HttpStatus.CONFLICT, "AUTH_001", "이미 사용 중인 아이디입니다."),
     SIGNUP_DUPLICATE_EMAIL(HttpStatus.CONFLICT, "AUTH_002", "이미 사용 중인 이메일입니다."),
-    INVALID_PROFILE_IMAGE(HttpStatus.BAD_REQUEST, "AUTH_003", "올바른 JPG 또는 PNG 프로필 사진 한 장을 첨부해 주세요.");
+    INVALID_PROFILE_IMAGE(HttpStatus.BAD_REQUEST, "AUTH_003", "올바른 JPG 또는 PNG 프로필 사진 한 장을 첨부해 주세요."),
+    SIGNUP_DUPLICATE_NICKNAME(HttpStatus.CONFLICT, "AUTH_004", "이미 사용 중인 닉네임입니다."),
+    INVALID_NICKNAME(HttpStatus.BAD_REQUEST, "AUTH_005", "공백만으로 된 닉네임은 사용할 수 없으며 최대 50자까지 입력할 수 있습니다."),
+    INVALID_FULL_NAME(HttpStatus.BAD_REQUEST, "AUTH_006", "이름을 숫자 없이 두 글자 이상 입력해 주세요.");
 
     private final HttpStatus status;
     private final String code;

@@ -9,8 +9,10 @@ import jakarta.validation.Valid;
 import java.util.List;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RequestPart;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
@@ -24,6 +26,19 @@ public class SignupController {
 
     public SignupController(SignupService signupService) {
         this.signupService = signupService;
+    }
+
+    /** 사용 가능 여부는 두 경우 모두 정상 조회 결과로 돌려준다. */
+    @GetMapping("/api/auth/nickname-availability")
+    public ApiResponse<NicknameAvailability> nicknameAvailability(
+            @RequestParam(name = "nickname", required = false) String nickname) {
+        boolean available = signupService.isNicknameAvailable(nickname);
+        String message = available ? "사용 가능한 닉네임입니다." : ErrorCode.SIGNUP_DUPLICATE_NICKNAME.getMessage();
+        return ApiResponse.success(new NicknameAvailability(available), message);
+    }
+
+    /** 닉네임 중복 확인의 데이터 부분이다. */
+    public record NicknameAvailability(boolean available) {
     }
 
     /** 가입 정보만 담은 JSON 요청을 처리한다. */

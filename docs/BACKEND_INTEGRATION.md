@@ -149,6 +149,11 @@ POST   /api/users/me/consents
 
 기본 회원가입은 사진 없이 `application/json`으로 요청하거나, `multipart/form-data`로 요청할 수 있다. 멀티파트의 `signup`은 위 가입 정보를 담은 `application/json` 파트이고, `profileImage`는 선택 파일 파트다. JPG 또는 PNG 한 장(최대 5 MB)을 받을 수 있다. 사진이 없으면 `users.profile_image_storage_key`는 `NULL`이며 화면에서 기본 이미지를 사용한다. 사진을 첨부하면 로컬 저장 경로(`APP_STORAGE_ROOT`, 기본 `./storage`)에 보관하고 DB에는 저장소 키를 남긴다.
 
+- `GET /api/auth/nickname-availability?nickname=약이`는 비로그인 요청을 허용한다. 확인 성공 응답은 HTTP 200, `success: true`, `data.available: true | false`와 안내 메시지를 반환한다. 요청에는 URL 인코딩을 적용한다.
+- 닉네임은 최대 50자이며 앞뒤와 내부 공백을 제거한 값이 같으면 중복이다. 표시할 닉네임의 내부 공백은 유지한다. 실제 가입에서는 중복 시 `409 / AUTH_004`를 반환한다.
+- 비밀번호는 영문 대문자·소문자와 특수문자를 하나씩 포함하고 8자 이상, UTF-8 기준 72바이트 이하여야 한다. 이름은 앞뒤 공백 제외 두 글자 이상이며 숫자를 포함할 수 없다. 나이는 1~120 사이의 정수이며, 전화번호는 `010`으로 시작하는 국내 휴대전화 11자리다. `010-1234-5678`도 입력으로 허용하고 숫자만 저장한다. 성별의 화면 표기 '비밀'은 API에서 `OTHER`다.
+- 기존 MySQL에는 서버를 시작하기 전에 [닉네임 비교 키 SQL](sql/017-nickname-key.sql)을 적용한다. 사전 점검 결과가 0인지 확인한 뒤 적용하며 Hibernate 설정은 `validate`를 사용한다.
+
 ### 약국
 
 ```text

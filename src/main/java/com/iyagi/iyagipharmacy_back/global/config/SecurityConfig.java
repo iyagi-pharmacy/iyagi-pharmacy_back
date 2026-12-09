@@ -15,13 +15,15 @@ import org.springframework.security.web.servlet.util.matcher.PathPatternRequestM
 @Configuration
 public class SecurityConfig {
 
-    /** 회원가입 POST만 비로그인으로 허용하고 나머지 요청은 인증을 요구한다. */
+    /** 회원가입과 닉네임 확인을 비로그인으로 허용하고 나머지 요청은 인증을 요구한다. */
     @Bean
     SecurityFilterChain securityFilterChain(HttpSecurity http) {
         var signup = PathPatternRequestMatcher.withDefaults().matcher(HttpMethod.POST, "/api/auth/signup");
+        var nicknameAvailability = PathPatternRequestMatcher.withDefaults()
+                .matcher(HttpMethod.GET, "/api/auth/nickname-availability");
         return http
                 .authorizeHttpRequests(auth -> auth
-                        .requestMatchers(signup).permitAll()
+                        .requestMatchers(signup, nicknameAvailability).permitAll()
                         .anyRequest().authenticated())
                 // 가입은 기존 세션과 독립적으로 새 계정을 만드는 요청이므로 이 경로만 CSRF 검사에서 제외한다.
                 .csrf(csrf -> csrf.ignoringRequestMatchers(signup))

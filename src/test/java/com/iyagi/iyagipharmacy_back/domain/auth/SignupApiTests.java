@@ -21,6 +21,7 @@ import javax.imageio.ImageIO;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -51,6 +52,7 @@ import tools.jackson.databind.json.JsonMapper;
 class SignupApiTests {
 
     private static final String SIGNUP_URL = "/api/auth/signup";
+    private static final String NICKNAME_URL = "/api/auth/nickname-availability";
     private static final String TERMS_OF_SERVICE = "TERMS_OF_SERVICE";
     private static final String PRIVACY_COLLECTION_USE = "PRIVACY_COLLECTION_USE";
     private static final String PASSWORD = "Signup-Test-Password42!";
@@ -117,6 +119,88 @@ class SignupApiTests {
     void otherEndpointsStillRequireAuthentication() throws Exception {
         mvc.perform(get("/api/users/me"))
                 .andExpect(status().isUnauthorized());
+    }
+
+    /** 비로그인 상태에서도 사용 가능 여부와 안내 메시지를 조회할 수 있다. */
+    @Test
+    void checksNicknameAvailabilityWithoutLogin() throws Exception {
+        mvc.perform(get(NICKNAME_URL).queryParam("nickname", "새 약이"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.success").value(true))
+                .andExpect(jsonPath("$.data.available").value(true))
+                .andExpect(jsonPath("$.message").value("사용 가능한 닉네임입니다."));
+    }
+
+    /** 띄어쓰기, 탭, 유니코드 공백이 달라도 같은 닉네임으로 응답하고 표시값은 보존한다. */
+    @Test
+    void ignoresWhitespaceWhenComparingNicknames() throws Exception {
+        Map<String, Object> request = validRequest();
+        String suffix = loginId.substring("signup-test-".length());
+        request.put("nickname", "  약  이" + suffix + "  ");
+        signup(request).andExpect(status().isCreated());
+
+        mvc.perform(get(NICKNAME_URL).queryParam("nickname", "약\t이\u00a0" + suffix))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.success").value(true))
+                .andExpect(jsonPath("$.data.available").value(false))
+                .andExpect(jsonPath("$.message").value("이미 사용 중인 닉네임입니다."));
+        assertThat(jdbc.queryForObject("select nickname from users where login_id = ?", String.class, loginId))
+                .isEqualTo("약  이" + suffix);
+    }
+
+    /** 공백이 없는 값으로 다시 가입해도 비교 키가 같으면 중복으로 거절한다. */
+    @Test
+    void rejectsEquivalentNicknameDuringSignup() throws Exception {
+        Map<String, Object> request = validRequest();
+        String suffix = loginId.substring("signup-test-".length());
+        request.put("nickname", "약 이" + suffix);
+        signup(request).andExpect(status().isCreated());
+
+        request.put("loginId", "other-" + loginId);
+        request.put("email", "other-" + loginId + "@example.test");
+        request.put("nickname", "약이" + suffix);
+        signup(request)
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("AUTH_004"));
+    }
+
+    /** 빈 값 또는 길이 제한 위반은 조회와 가입에서 같은 오류를 반환한다. */
+    @ParameterizedTest
+    @ValueSource(strings = {" \t\u00a0", "123456789012345678901234567890123456789012345678901"})
+    void rejectsInvalidNicknameInBothEndpoints(String nickname) throws Exception {
+        mvc.perform(get(NICKNAME_URL).queryParam("nickname", nickname))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("AUTH_005"));
+
+        Map<String, Object> request = validRequest();
+        request.put("nickname", nickname);
+        signup(request)
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("AUTH_005"));
+    }
+
+    /** 화면 검증을 건너뛴 요청이라도 잘못된 입력을 서버에서 거절한다. */
+    @ParameterizedTest
+    @MethodSource("invalidSignupInputs")
+    void rejectsInvalidSignupInput(String field, Object value) throws Exception {
+        Map<String, Object> request = validRequest();
+        request.put(field, value);
+
+        signup(request)
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.success").value(false));
+        assertAccountNotSaved();
+    }
+
+    /** 나이의 양쪽 경곗값을 허용하고, 하이픈이 있는 전화번호는 숫자로 저장한다. */
+    @ParameterizedTest
+    @ValueSource(ints = {1, 120})
+    void acceptsAgeBoundsAndNormalizesPhone(int age) throws Exception {
+        Map<String, Object> request = validRequest();
+        request.put("age", age);
+        signup(request).andExpect(status().isCreated());
+        assertThat(jdbc.queryForObject("select phone_number from users where login_id = ?", String.class, loginId))
+                .isEqualTo("01012345678");
     }
 
     /** 멀티파트에서 선택 사진을 생략하면 가입에 성공하고 사진 키는 NULL인지 확인한다. */
@@ -296,6 +380,24 @@ class SignupApiTests {
         return Stream.of(TERMS_OF_SERVICE, PRIVACY_COLLECTION_USE);
     }
 
+    /** 비밀번호 구성, 이름, 나이, 국내 휴대전화의 잘못된 입력 예시다. */
+    private static Stream<Arguments> invalidSignupInputs() {
+        return Stream.of(
+                Arguments.of("password", "lowercase!123"),
+                Arguments.of("password", "UPPERCASE!123"),
+                Arguments.of("password", "NoSpecial123"),
+                Arguments.of("password", "Abcdef한글"),
+                Arguments.of("password", "Short!"),
+                Arguments.of("fullName", " 김 "),
+                Arguments.of("fullName", "김１"),
+                Arguments.of("age", 0),
+                Arguments.of("age", 121),
+                Arguments.of("age", 25.5),
+                Arguments.of("phoneNumber", "01112345678"),
+                Arguments.of("phoneNumber", "01012A45678"),
+                Arguments.of("phoneNumber", "0101234567"));
+    }
+
     /** 각 테스트가 필요한 필드만 바꿀 수 있도록 정상 가입 데이터를 새로 만든다. */
     private Map<String, Object> validRequest() {
         return new HashMap<>(Map.of(
@@ -303,7 +405,7 @@ class SignupApiTests {
                 "password", PASSWORD,
                 "email", loginId + "@example.test",
                 "fullName", "가입테스트",
-                "nickname", "가입테스트",
+                "nickname", loginId,
                 "age", 25,
                 "gender", "OTHER",
                 "phoneNumber", "010-1234-5678",
