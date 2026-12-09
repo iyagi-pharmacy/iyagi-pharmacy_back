@@ -1,0 +1,319 @@
+package com.iyagi.iyagipharmacy_back.domain.auth;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import jakarta.persistence.EntityManager;
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayOutputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.stream.Stream;
+import javax.imageio.ImageIO;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.mock.web.MockMultipartFile;
+import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.transaction.TestTransaction;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.ResultActions;
+import org.springframework.transaction.annotation.Transactional;
+import tools.jackson.databind.json.JsonMapper;
+
+/** 가입 요청부터 DB 저장과 파일 정리까지 검증하는 API 통합 테스트다. */
+@SpringBootTest(properties = {
+        "spring.datasource.url=${SIGNUP_TEST_DB_URL:jdbc:h2:mem:signup;MODE=MySQL}",
+        "spring.datasource.username=${SIGNUP_TEST_DB_USERNAME:sa}",
+        "spring.datasource.password=${SIGNUP_TEST_DB_PASSWORD:}",
+        "spring.ai.openai.api-key=signup-test",
+        "spring.ai.openai.base-url=http://127.0.0.1:1"
+})
+@AutoConfigureMockMvc
+@Transactional // 각 테스트에서 추가한 회원과 약관 동의 행을 종료 시 롤백한다.
+class SignupApiTests {
+
+    private static final String SIGNUP_URL = "/api/auth/signup";
+    private static final String TERMS_OF_SERVICE = "TERMS_OF_SERVICE";
+    private static final String PRIVACY_COLLECTION_USE = "PRIVACY_COLLECTION_USE";
+    private static final String PASSWORD = "Signup-Test-Password42!";
+    private static final JsonMapper JSON = JsonMapper.builder().build();
+
+    // 실제 업로드 경로 대신 테스트가 끝나면 정리되는 임시 디렉터리를 사용한다.
+    @TempDir
+    static Path storageRoot;
+
+    // 반복 실행하거나 기존 MySQL에 연결해도 테스트 계정끼리 충돌하지 않도록 한다.
+    private final String loginId = "signup-test-" + UUID.randomUUID();
+
+    /** H2에는 테스트 테이블을 생성하고, 실제 MySQL에서는 기존 스키마를 검증한다. */
+    @DynamicPropertySource
+    static void configureSchemaManagement(DynamicPropertyRegistry registry) {
+        registry.add("app.storage.root", () -> storageRoot.toString());
+        registry.add("spring.jpa.hibernate.ddl-auto", () -> {
+            String testUrl = System.getenv("SIGNUP_TEST_DB_URL");
+            if (testUrl == null || testUrl.isBlank()) {
+                return "create-drop";
+            }
+            return "validate";
+        });
+    }
+
+    @Autowired
+    private MockMvc mvc;
+
+    @Autowired
+    private JdbcTemplate jdbc;
+
+    @Autowired
+    private PasswordEncoder passwordEncoder;
+
+    @Autowired
+    private EntityManager entityManager;
+
+    /** 일반 JSON 가입 후 소비자 역할, 비밀번호 해시, 약관 동의 두 건이 저장되는지 확인한다. */
+    @Test
+    void signsUpWithoutAProfileImage() throws Exception {
+        signup(validRequest())
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.success").value(true));
+
+        Map<String, Object> user = jdbc.queryForMap(
+                "select id, role, password_hash, profile_image_storage_key from users where login_id = ?",
+                loginId);
+        assertThat(user.get("role")).isEqualTo("CONSUMER");
+        assertThat(user.get("profile_image_storage_key")).isNull();
+        String hash = (String) user.get("password_hash");
+        assertThat(hash).isNotEqualTo(PASSWORD);
+        assertThat(passwordEncoder.matches(PASSWORD, hash)).isTrue();
+
+        // 가입한 사용자와 같은 약관 버전으로 동의 유형 두 건이 연결됐는지 직접 조회한다.
+        assertThat(jdbc.queryForList("""
+                select consent_type from user_consents
+                where user_id = ? and document_version = ? and agreed_at is not null
+                """, String.class, user.get("id"), "1.0"))
+                .containsExactlyInAnyOrder(TERMS_OF_SERVICE, PRIVACY_COLLECTION_USE);
+    }
+
+    /** 가입을 공개해도 현재 사용자 조회 경로에는 인증이 필요한지 확인한다. */
+    @Test
+    void otherEndpointsStillRequireAuthentication() throws Exception {
+        mvc.perform(get("/api/users/me"))
+                .andExpect(status().isUnauthorized());
+    }
+
+    /** 멀티파트에서 선택 사진을 생략하면 가입에 성공하고 사진 키는 NULL인지 확인한다. */
+    @Test
+    void acceptsMultipartSignupWithNoProfileImagePart() throws Exception {
+        signupMultipart()
+                .andExpect(status().isCreated());
+
+        assertThat(imageKey()).isNull();
+    }
+
+    /** 각 이미지 형식에서 파일과 DB 키가 생성되고, 트랜잭션 롤백 후 함께 정리되는지 확인한다. */
+    @ParameterizedTest
+    @ValueSource(strings = {"jpeg", "png"})
+    void storesTheSelectedPhotoAndRemovesItIfTheTransactionRollsBack(String format) throws Exception {
+        MockMultipartFile photo = photo(format);
+        signupMultipart(photo)
+                .andExpect(status().isCreated());
+
+        // 테스트 트랜잭션 안에서 JDBC로 사진 키를 조회하기 전에 JPA 변경을 반영한다.
+        entityManager.flush();
+        String key = imageKey();
+        assertThat(key).startsWith("profile-images/").endsWith(format.equals("jpeg") ? ".jpg" : ".png");
+        Path stored = storageRoot.resolve(key);
+        assertThat(Files.readAllBytes(stored)).isEqualTo(photo.getBytes());
+
+        // 테스트 중간에 트랜잭션을 끝내 완료 콜백이 실행된 바로 다음 상태를 확인한다.
+        TestTransaction.flagForRollback();
+        TestTransaction.end();
+
+        assertThat(stored).doesNotExist();
+        assertAccountNotSaved();
+    }
+
+    /** 파일명과 MIME 유형이 PNG여도 실제 사진이 아니면 회원 저장 없이 거절되는지 확인한다. */
+    @Test
+    void rejectsFilesThatPretendToBeImages() throws Exception {
+        var fake = new MockMultipartFile("profileImage", "profile.png", "image/png", new byte[]{1, 2, 3});
+        signupMultipart(fake)
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("AUTH_003"));
+        assertAccountNotSaved();
+    }
+
+    /** 같은 요청에 사진을 두 장 넣으면 가입이 거절되는지 확인한다. */
+    @Test
+    void rejectsMoreThanOneProfileImage() throws Exception {
+        signupMultipart(photo("png"), photo("jpeg"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("AUTH_003"));
+        assertAccountNotSaved();
+    }
+
+    /** 사진이 5MB를 초과하면 API가 413으로 응답하는지 확인한다. */
+    @Test
+    void rejectsProfileImagesOverFiveMegabytes() throws Exception {
+        var oversized = new MockMultipartFile(
+                "profileImage", "large.png", "image/png", new byte[5 * 1024 * 1024 + 1]);
+        signupMultipart(oversized)
+                .andExpect(status().isContentTooLarge())
+                .andExpect(jsonPath("$.code").value("COMMON_004"));
+        assertAccountNotSaved();
+    }
+
+    /** 각각의 필수 필드를 하나씩 생략해 서버가 400으로 응답하는지 확인한다. */
+    @ParameterizedTest
+    @MethodSource("requiredFields")
+    void rejectsMissingRequiredInput(String field) throws Exception {
+        Map<String, Object> request = validRequest();
+        request.remove(field);
+
+        signup(request)
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.success").value(false));
+    }
+
+    /** 두 필수 약관 중 어느 한 종류만 동의해도 가입할 수 없는지 확인한다. */
+    @ParameterizedTest
+    @MethodSource("requiredConsentTypes")
+    void rejectsSignupWhenOnlyOneRequiredConsentIsProvided(String providedConsent) throws Exception {
+        Map<String, Object> request = validRequest();
+        request.put("consents", List.of(consent(providedConsent)));
+
+        signup(request)
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.success").value(false));
+    }
+
+    /** 동의 건수가 맞아도 같은 종류가 반복되면 사용자가 저장되지 않는지 확인한다. */
+    @Test
+    void rejectsDuplicateConsentTypesWithoutSavingAUser() throws Exception {
+        Map<String, Object> request = validRequest();
+        request.put("consents", List.of(consent(TERMS_OF_SERVICE), consent(TERMS_OF_SERVICE)));
+
+        signup(request)
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.success").value(false));
+        assertThat(jdbc.queryForObject(
+                "select count(*) from users where login_id = ?", Integer.class, loginId)).isZero();
+    }
+
+    /** 이메일이 달라도 이미 등록된 아이디에는 아이디 중복 코드를 반환하는지 확인한다. */
+    @Test
+    void rejectsDuplicateLoginIdEvenWhenTheEmailIsDifferent() throws Exception {
+        signup(validRequest())
+                .andExpect(status().is2xxSuccessful())
+                .andExpect(jsonPath("$.success").value(true));
+
+        Map<String, Object> duplicate = validRequest();
+        duplicate.put("email", "another-" + loginId + "@example.test");
+
+        signup(duplicate)
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.success").value(false))
+                .andExpect(jsonPath("$.code").value("AUTH_001"));
+    }
+
+    /** 아이디가 달라도 이미 등록된 이메일에는 이메일 중복 코드를 반환하는지 확인한다. */
+    @Test
+    void rejectsDuplicateEmailEvenWhenTheLoginIdIsDifferent() throws Exception {
+        signup(validRequest())
+                .andExpect(status().isCreated());
+
+        Map<String, Object> duplicate = validRequest();
+        duplicate.put("loginId", "another-" + loginId);
+
+        signup(duplicate)
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("AUTH_002"));
+    }
+
+    /** 파일 없는 가입을 JSON 요청으로 전송한다. */
+    private ResultActions signup(Map<String, Object> request) throws Exception {
+        return mvc.perform(post(SIGNUP_URL)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(JSON.writeValueAsString(request)));
+    }
+
+    /** JSON 가입 파트와 지정한 개수의 사진 파트로 멀티파트 요청을 구성한다. */
+    private ResultActions signupMultipart(MockMultipartFile... photos) throws Exception {
+        var request = multipart(SIGNUP_URL).file(new MockMultipartFile(
+                "signup", "signup.json", MediaType.APPLICATION_JSON_VALUE, JSON.writeValueAsBytes(validRequest())));
+        for (MockMultipartFile photo : photos) {
+            request.file(photo);
+        }
+        return mvc.perform(request);
+    }
+
+    /** 외부 파일 의존성 없이 디코딩이 가능한 작은 JPG 또는 PNG를 생성한다. */
+    private static MockMultipartFile photo(String format) throws Exception {
+        var pixels = new BufferedImage(2, 2, BufferedImage.TYPE_INT_RGB);
+        var bytes = new ByteArrayOutputStream();
+        ImageIO.write(pixels, format, bytes);
+        return new MockMultipartFile("profileImage", "photo." + format, "image/" + format, bytes.toByteArray());
+    }
+
+    /** 현재 테스트 계정의 사진 저장 키를 DB에서 직접 읽는다. */
+    private String imageKey() {
+        return jdbc.queryForObject("select profile_image_storage_key from users where login_id = ?",
+                String.class, loginId);
+    }
+
+    /** 요청이 거절되거나 트랜잭션이 롤백된 뒤 사용자 행이 없는지 확인한다. */
+    private void assertAccountNotSaved() {
+        assertThat(jdbc.queryForObject("select count(*) from users where login_id = ?", Integer.class, loginId))
+                .isZero();
+    }
+
+    /** 누락 시 가입을 거절해야 하는 JSON 필드 목록이다. */
+    private static Stream<String> requiredFields() {
+        return Stream.of("loginId", "password", "email", "fullName", "nickname",
+                "age", "gender", "phoneNumber", "regionCode", "consents");
+    }
+
+    /** 필수 약관을 한 종류씩 보내는 테스트에 사용하는 입력 목록이다. */
+    private static Stream<String> requiredConsentTypes() {
+        return Stream.of(TERMS_OF_SERVICE, PRIVACY_COLLECTION_USE);
+    }
+
+    /** 각 테스트가 필요한 필드만 바꿀 수 있도록 정상 가입 데이터를 새로 만든다. */
+    private Map<String, Object> validRequest() {
+        return new HashMap<>(Map.of(
+                "loginId", loginId,
+                "password", PASSWORD,
+                "email", loginId + "@example.test",
+                "fullName", "가입테스트",
+                "nickname", "가입테스트",
+                "age", 25,
+                "gender", "OTHER",
+                "phoneNumber", "010-1234-5678",
+                "regionCode", "11560",
+                "consents", List.of(consent(TERMS_OF_SERVICE), consent(PRIVACY_COLLECTION_USE))
+        ));
+    }
+
+    /** 테스트에서 사용할 특정 약관 버전의 동의 데이터를 만든다. */
+    private static Map<String, String> consent(String type) {
+        return Map.of("type", type, "documentVersion", "1.0");
+    }
+}

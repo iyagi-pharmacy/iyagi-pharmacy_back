@@ -1,0 +1,118 @@
+package com.iyagi.iyagipharmacy_back.domain.auth.service;
+
+import com.iyagi.iyagipharmacy_back.domain.auth.dto.SignupRequest;
+import com.iyagi.iyagipharmacy_back.domain.user.entity.User;
+import com.iyagi.iyagipharmacy_back.domain.user.entity.UserConsent;
+import com.iyagi.iyagipharmacy_back.domain.user.repository.UserConsentRepository;
+import com.iyagi.iyagipharmacy_back.domain.user.repository.UserRepository;
+import com.iyagi.iyagipharmacy_back.global.exception.BusinessException;
+import com.iyagi.iyagipharmacy_back.global.exception.ErrorCode;
+import com.iyagi.iyagipharmacy_back.global.storage.FileStorageService;
+import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.util.Locale;
+import org.hibernate.exception.ConstraintViolationException;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.web.multipart.MultipartFile;
+
+/** 기본 회원가입 규칙을 적용하고 사용자, 약관 동의, 선택 사진을 함께 처리한다. */
+@Service
+public class SignupService {
+
+    // BCrypt의 입력 한도는 글자 수가 아닌 UTF-8 바이트 수를 기준으로 한다.
+    private static final int BCRYPT_MAX_BYTES = 72;
+
+    private final UserRepository users;
+    private final UserConsentRepository userConsents;
+    private final PasswordEncoder passwordEncoder;
+    private final FileStorageService storage;
+
+    public SignupService(UserRepository users, UserConsentRepository userConsents, PasswordEncoder passwordEncoder,
+                         FileStorageService storage) {
+        this.users = users;
+        this.userConsents = userConsents;
+        this.passwordEncoder = passwordEncoder;
+        this.storage = storage;
+    }
+
+    /** 가입 정보와 동의 기록을 한 트랜잭션에서 저장한다. 사진이 있으면 저장 키를 사용자에 연결한다. */
+    @Transactional
+    public void signup(SignupRequest request, MultipartFile profileImage) {
+        // 가입과 중복 검사에서 동일한 값을 사용하도록 아이디와 이메일을 정규화한다.
+        String loginId = request.loginId().strip().toLowerCase(Locale.ROOT);
+        String email = request.email().strip().toLowerCase(Locale.ROOT);
+        // 정규화 후의 길이, 해시에 전달할 비밀번호 크기, 필수 약관 두 종류를 확인한다.
+        if (loginId.length() > 64 || email.length() > 254
+                || request.password().getBytes(StandardCharsets.UTF_8).length > BCRYPT_MAX_BYTES
+                || request.consents().stream().map(SignupRequest.Consent::type).distinct().count() != 2) {
+            throw new BusinessException(ErrorCode.INVALID_INPUT);
+        }
+
+        // 이미 등록된 계정은 사진과 비밀번호 해시를 처리하기 전에 중복으로 응답한다.
+        if (users.existsByLoginId(loginId)) {
+            throw new BusinessException(ErrorCode.SIGNUP_DUPLICATE_LOGIN_ID);
+        }
+        if (users.existsByEmail(email)) {
+            throw new BusinessException(ErrorCode.SIGNUP_DUPLICATE_EMAIL);
+        }
+        if (profileImage != null) {
+            ProfileImageValidator.validate(profileImage);
+        }
+
+        // 비밀번호 원문 대신 해시를 저장하고, 사용자 PK를 기준으로 약관 동의를 연결한다.
+        User user = new User(loginId, email, passwordEncoder.encode(request.password()),
+                request.fullName().strip(), request.nickname().strip(), request.age().byteValue(), request.gender(),
+                request.phoneNumber().strip(), request.regionCode().strip());
+        saveUser(user);
+
+        // 같은 요청에서 동의한 두 약관에는 같은 서버 시각을 기록한다.
+        Instant consentedAt = Instant.now();
+        userConsents.saveAll(request.consents().stream()
+                .map(consent -> new UserConsent(user, consent.type(), consent.documentVersion().strip(), consentedAt))
+                .toList());
+        if (profileImage != null) {
+            attachProfileImage(user, profileImage);
+        }
+    }
+
+    /** 이미지 파일을 먼저 보관하고 등록 트랜잭션이 취소될 경우 파일을 정리한다. */
+    private void attachProfileImage(User user, MultipartFile image) {
+        String key = storage.store(image, "profile-images").storageKey();
+        // 서비스 메서드가 반환된 뒤 커밋에 실패하는 경우도 처리할 수 있도록 완료 콜백을 등록한다.
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCompletion(int status) {
+                if (status == STATUS_ROLLED_BACK) {
+                    storage.delete(key);
+                }
+            }
+        });
+        user.setProfileImageStorageKey(key);
+    }
+
+    /** 유니크 제약 위반이 이 메서드 안에서 발생하도록 저장과 flush를 함께 실행한다. */
+    private void saveUser(User user) {
+        try {
+            users.saveAndFlush(user);
+        } catch (DataIntegrityViolationException exception) {
+            // 동시 가입이 중복 조회를 통과했다면 DB의 유니크 제약 이름으로 어떤 값이 중복됐는지 구분한다.
+            if (exception.getCause() instanceof ConstraintViolationException violation
+                    && violation.getConstraintName() != null) {
+                String constraint = violation.getConstraintName().toLowerCase(Locale.ROOT);
+                String key = constraint.substring(constraint.lastIndexOf('.') + 1);
+                if (key.equals(User.LOGIN_ID_UNIQUE) || constraint.contains(User.LOGIN_ID_UNIQUE + "_index_")) {
+                    throw new BusinessException(ErrorCode.SIGNUP_DUPLICATE_LOGIN_ID);
+                }
+                if (key.equals(User.EMAIL_UNIQUE) || constraint.contains(User.EMAIL_UNIQUE + "_index_")) {
+                    throw new BusinessException(ErrorCode.SIGNUP_DUPLICATE_EMAIL);
+                }
+            }
+            throw exception;
+        }
+    }
+}

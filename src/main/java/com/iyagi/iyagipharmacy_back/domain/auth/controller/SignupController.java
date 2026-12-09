@@ -1,0 +1,51 @@
+package com.iyagi.iyagipharmacy_back.domain.auth.controller;
+
+import com.iyagi.iyagipharmacy_back.domain.auth.dto.SignupRequest;
+import com.iyagi.iyagipharmacy_back.domain.auth.service.SignupService;
+import com.iyagi.iyagipharmacy_back.global.exception.BusinessException;
+import com.iyagi.iyagipharmacy_back.global.exception.ErrorCode;
+import com.iyagi.iyagipharmacy_back.global.response.ApiResponse;
+import jakarta.validation.Valid;
+import java.util.List;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestPart;
+import org.springframework.web.bind.annotation.ResponseStatus;
+import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.multipart.MultipartFile;
+
+/** 기본 회원가입 요청을 받고, 요청 형식에 관계없이 같은 가입 서비스에 넘긴다. */
+@RestController
+public class SignupController {
+
+    private final SignupService signupService;
+
+    public SignupController(SignupService signupService) {
+        this.signupService = signupService;
+    }
+
+    /** 가입 정보만 담은 JSON 요청을 처리한다. */
+    @PostMapping(path = "/api/auth/signup", consumes = MediaType.APPLICATION_JSON_VALUE)
+    @ResponseStatus(HttpStatus.CREATED)
+    public ApiResponse<Void> signup(@Valid @RequestBody SignupRequest request) {
+        signupService.signup(request, null);
+        return ApiResponse.successWithoutData();
+    }
+
+    /** JSON 가입 정보와 선택 사진을 각각 멀티파트로 받는다. */
+    @PostMapping(path = "/api/auth/signup", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    @ResponseStatus(HttpStatus.CREATED)
+    public ApiResponse<Void> signupWithOptionalImage(
+            @Valid @RequestPart("signup") SignupRequest request,
+            @RequestPart(name = "profileImage", required = false) List<MultipartFile> profileImages) {
+        // 같은 이름의 사진 파트가 여러 개 들어오면 임의로 하나를 선택하지 않고 거절한다.
+        if (profileImages != null && profileImages.size() > 1) {
+            throw new BusinessException(ErrorCode.INVALID_PROFILE_IMAGE);
+        }
+        MultipartFile profileImage = profileImages == null || profileImages.isEmpty() ? null : profileImages.getFirst();
+        signupService.signup(request, profileImage);
+        return ApiResponse.successWithoutData();
+    }
+}
