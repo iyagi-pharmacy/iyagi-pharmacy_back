@@ -20,7 +20,12 @@ public enum ErrorCode {
     EMAIL_VERIFICATION_RATE_LIMITED(HttpStatus.TOO_MANY_REQUESTS, "AUTH_008", "잠시 후 인증코드를 다시 요청해 주세요."),
     INVALID_EMAIL_VERIFICATION_TOKEN(HttpStatus.BAD_REQUEST, "AUTH_009", "이메일 인증을 다시 진행해 주세요."),
     EMAIL_DELIVERY_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, "AUTH_010", "인증 메일을 보낼 수 없습니다. 잠시 후 다시 시도해 주세요."),
-    INVALID_REGION_CODE(HttpStatus.BAD_REQUEST, "AUTH_011", "유효한 시·군·구를 선택해 주세요.");
+    INVALID_REGION_CODE(HttpStatus.BAD_REQUEST, "AUTH_011", "유효한 시·군·구를 선택해 주세요."),
+    INVALID_CREDENTIALS(HttpStatus.UNAUTHORIZED, "INVALID_CREDENTIALS", "아이디 또는 비밀번호를 확인해주세요."),
+    UNAUTHENTICATED(HttpStatus.UNAUTHORIZED, "UNAUTHENTICATED", "로그인이 필요합니다."),
+    SESSION_EXPIRED(HttpStatus.UNAUTHORIZED, "SESSION_EXPIRED", "로그인이 만료되었습니다."),
+    FORBIDDEN(HttpStatus.FORBIDDEN, "FORBIDDEN", "접근 권한이 없습니다."),
+    PHARMACY_ACCESS_DENIED(HttpStatus.FORBIDDEN, "PHARMACY_ACCESS_DENIED", "담당 약국에 접근할 수 없습니다.");
 
     private final HttpStatus status;
     private final String code;

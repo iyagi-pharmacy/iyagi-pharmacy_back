@@ -91,6 +91,13 @@ public class User {
         this.profileImageStorageKey = storageKey;
     }
 
+    /** 로그인 응답에 필요한 계정 식별 정보만 제공한다. */
+    public Long getId() { return id; }
+    public String getLoginId() { return loginId; }
+    public String getPasswordHash() { return passwordHash; }
+    public String getNickname() { return nickname; }
+    public Role getRole() { return role; }
+
     /** 가입 화면에서 선택할 수 있는 성별 코드다. */
     public enum Gender {
         MALE, FEMALE, OTHER

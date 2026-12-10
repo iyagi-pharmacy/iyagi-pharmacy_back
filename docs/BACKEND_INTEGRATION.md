@@ -147,6 +147,17 @@ POST   /api/users/me/consents
 
 회원가입 요청에는 `loginId`, `email`, `password`, `fullName`, `nickname`, `age`, `gender`, `phoneNumber`, `regionCode`, 약관 종류별 `documentVersion`이 필요하다. 소셜 가입은 제공자가 전달하지 않은 필드만 추가 입력한다.
 
+### 기본 로그인과 세션
+
+- `POST /api/auth/login`: `{ "loginId": "user01", "password": "...", "autoLogin": false }`. 성공 응답은 기존 `ApiResponse` 형식의 `data: { id, loginId, nickname, role, pharmacyId }`이며, `IYAGI_SESSION` HttpOnly 쿠키를 설정한다. 토큰은 본문에 포함하지 않는다.
+- `autoLogin: false`는 8시간, `true`는 14일의 **고정 만료** 세션이다. 서버는 `user_sessions.token_hash`의 `VARBINARY` 형식에 맞춰 SHA-256 해시 32바이트와 사용자 ID, 만료 시각, 철회 시각을 저장한다. `autoLogin`은 필수 불리언이다.
+- `GET /api/auth/me`: 같은 사용자 정보를 반환한다. 쿠키 없음은 `401 / UNAUTHENTICATED`, 만료 또는 철회는 `401 / SESSION_EXPIRED`다. DB에 없는 토큰도 `UNAUTHENTICATED`다.
+- `POST /api/auth/logout`: 가능한 서버 세션을 철회하고 쿠키를 즉시 만료한다. 이미 로그아웃했거나 쿠키가 없어도 `200`과 `{ "success": true, "data": null, "code": null, "message": null }`을 반환한다.
+- 로그인 정보가 틀리거나 계정이 없으면 동일한 `401 / INVALID_CREDENTIALS`를 반환한다. 오류 응답도 기존 API와 같이 `success`, `data`, `code`, `message`를 포함한다.
+- 브라우저는 먼저 `GET /api/auth/csrf`를 호출해 `data.token`을 읽고, 로그아웃 및 이후의 보호된 상태 변경 요청에 `X-XSRF-TOKEN: <token>`을 보낸다. `XSRF-TOKEN` 쿠키는 브라우저가 함께 전송한다. 로그인·회원가입·이메일 인증 요청은 CSRF 검사를 제외한다.
+- `IYAGI_SESSION`은 `Path=/`, `HttpOnly`이며 기본 `SameSite=Lax`다. 로컬 HTTP 개발 환경에서는 `Secure=false`, 운영 HTTPS에서는 `AUTH_COOKIE_SECURE=true`로 설정한다. 프론트와 API가 서로 다른 사이트에 있다면 HTTPS에서 `AUTH_COOKIE_SAME_SITE=None`을 설정한다. 운영 프론트 Origin은 `FRONTEND_ORIGINS`에 명시한다. 프론트는 `credentials: 'include'`를 사용하고 세션 토큰을 저장하지 않는다.
+- 약국 담당자 응답의 `pharmacyId`는 `pharmacies.staff_user_id`로 조회한다. 담당 약국이 연결되지 않았다면 `null`이다. 예약·처방전·채팅의 소유권은 각 API에서 별도로 확인한다.
+
 ### 회원가입 지역 선택
 
 백엔드는 행정안전부 법정동코드에서 현존 시·군·구의 앞 5자리 코드를 `regions` 테이블에 보관한다. 세종특별자치시는 별도 시·군·구가 없어 `36110`을 선택지로 제공한다. 지역 목록은 `docs/sql/regions.sql`을 MySQL에 실행해 적재하며, 이 파일은 `scripts/generate-regions.ps1`로 공식 ZIP에서 다시 생성할 수 있다. 애플리케이션은 `ddl-auto=validate`이므로 SQL을 먼저 적용해야 시작한다.
