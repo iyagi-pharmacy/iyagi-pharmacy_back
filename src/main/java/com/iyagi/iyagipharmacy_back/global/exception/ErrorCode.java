@@ -14,8 +14,12 @@ public enum ErrorCode {
     SIGNUP_DUPLICATE_EMAIL(HttpStatus.CONFLICT, "AUTH_002", "이미 사용 중인 이메일입니다."),
     INVALID_PROFILE_IMAGE(HttpStatus.BAD_REQUEST, "AUTH_003", "올바른 JPG 또는 PNG 프로필 사진 한 장을 첨부해 주세요."),
     SIGNUP_DUPLICATE_NICKNAME(HttpStatus.CONFLICT, "AUTH_004", "이미 사용 중인 닉네임입니다."),
-    INVALID_NICKNAME(HttpStatus.BAD_REQUEST, "AUTH_005", "공백만으로 된 닉네임은 사용할 수 없으며 최대 50자까지 입력할 수 있습니다."),
-    INVALID_FULL_NAME(HttpStatus.BAD_REQUEST, "AUTH_006", "이름을 숫자 없이 두 글자 이상 입력해 주세요.");
+    INVALID_NICKNAME(HttpStatus.BAD_REQUEST, "AUTH_005", "닉네임은 공백 없이 1~50자로 입력해 주세요."),
+    INVALID_FULL_NAME(HttpStatus.BAD_REQUEST, "AUTH_006", "이름을 숫자 없이 두 글자 이상 입력해 주세요."),
+    INVALID_EMAIL_CODE(HttpStatus.BAD_REQUEST, "AUTH_007", "인증코드가 올바르지 않거나 만료됐습니다."),
+    EMAIL_VERIFICATION_RATE_LIMITED(HttpStatus.TOO_MANY_REQUESTS, "AUTH_008", "잠시 후 인증코드를 다시 요청해 주세요."),
+    INVALID_EMAIL_VERIFICATION_TOKEN(HttpStatus.BAD_REQUEST, "AUTH_009", "이메일 인증을 다시 진행해 주세요."),
+    EMAIL_DELIVERY_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, "AUTH_010", "인증 메일을 보낼 수 없습니다. 잠시 후 다시 시도해 주세요.");
 
     private final HttpStatus status;
     private final String code;

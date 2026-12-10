@@ -15,14 +15,14 @@ import jakarta.persistence.UniqueConstraint;
 @Table(name = "users", uniqueConstraints = {
         @UniqueConstraint(name = User.LOGIN_ID_UNIQUE, columnNames = "login_id"),
         @UniqueConstraint(name = User.EMAIL_UNIQUE, columnNames = "email"),
-        @UniqueConstraint(name = User.NICKNAME_KEY_UNIQUE, columnNames = "nickname_key")
+        @UniqueConstraint(name = User.NICKNAME_UNIQUE, columnNames = "nickname")
 })
 public class User {
 
     // 기존 MySQL 인덱스 이름을 유지하고, 중복 오류의 원인을 구분할 때도 같은 이름을 쓴다.
     public static final String LOGIN_ID_UNIQUE = "login_id";
     public static final String EMAIL_UNIQUE = "email";
-    public static final String NICKNAME_KEY_UNIQUE = "uk_users_nickname_key";
+    public static final String NICKNAME_UNIQUE = "uk_users_nickname";
 
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
@@ -41,12 +41,9 @@ public class User {
     @Column(nullable = false, length = 100)
     private String fullName;
 
+    // 표시와 중복 비교에는 같은 공백 없는 닉네임을 사용한다.
     @Column(nullable = false, length = 50)
     private String nickname;
-
-    // 표시용 닉네임의 공백은 보존하고, 공백을 뺀 값에 유니크 제약을 적용한다.
-    @Column(name = "nickname_key", nullable = false, length = 50)
-    private String nicknameKey;
 
     // 기존 MySQL TINYINT 컬럼과 맞춘다. 기본 가입의 허용 범위는 요청에서 1~120으로 검증한다.
     private Byte age;
@@ -75,14 +72,13 @@ public class User {
     }
 
     /** 공개 회원가입으로 생성되는 계정에는 서버가 소비자 역할을 부여한다. */
-    public User(String loginId, String email, String passwordHash, String fullName, String nickname, String nicknameKey,
+    public User(String loginId, String email, String passwordHash, String fullName, String nickname,
                 byte age, Gender gender, String phoneNumber, String regionCode) {
         this.loginId = loginId;
         this.email = email;
         this.passwordHash = passwordHash;
         this.fullName = fullName;
         this.nickname = nickname;
-        this.nicknameKey = nicknameKey;
         this.age = age;
         this.gender = gender;
         this.phoneNumber = phoneNumber;

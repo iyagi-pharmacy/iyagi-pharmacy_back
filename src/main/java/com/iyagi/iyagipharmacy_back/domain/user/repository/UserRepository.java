@@ -12,6 +12,6 @@ public interface UserRepository extends JpaRepository<User, Long> {
     /** 정규화한 이메일을 사용하는 계정이 있는지 확인한다. */
     boolean existsByEmail(String email);
 
-    /** 공백을 제거한 비교 키가 이미 등록돼 있는지 조회한다. */
-    boolean existsByNicknameKey(String nicknameKey);
+    /** 공백 규칙을 통과한 닉네임이 이미 등록돼 있는지 조회한다. */
+    boolean existsByNickname(String nickname);
 }

@@ -1,12 +1,16 @@
 package com.iyagi.iyagipharmacy_back.domain.auth;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.verify;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.iyagi.iyagipharmacy_back.domain.auth.service.SignupEmailVerificationService;
+import com.iyagi.iyagipharmacy_back.domain.auth.service.SignupMailSender;
 import jakarta.persistence.EntityManager;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
@@ -24,6 +28,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
@@ -33,6 +38,7 @@ import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.context.transaction.TestTransaction;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
@@ -53,6 +59,7 @@ class SignupApiTests {
 
     private static final String SIGNUP_URL = "/api/auth/signup";
     private static final String NICKNAME_URL = "/api/auth/nickname-availability";
+    private static final String EMAIL_URL = "/api/auth/email-verifications";
     private static final String TERMS_OF_SERVICE = "TERMS_OF_SERVICE";
     private static final String PRIVACY_COLLECTION_USE = "PRIVACY_COLLECTION_USE";
     private static final String PASSWORD = "Signup-Test-Password42!";
@@ -64,6 +71,7 @@ class SignupApiTests {
 
     // 반복 실행하거나 기존 MySQL에 연결해도 테스트 계정끼리 충돌하지 않도록 한다.
     private final String loginId = "signup-test-" + UUID.randomUUID();
+    private String verifiedToken;
 
     /** H2에는 테스트 테이블을 생성하고, 실제 MySQL에서는 기존 스키마를 검증한다. */
     @DynamicPropertySource
@@ -89,6 +97,106 @@ class SignupApiTests {
 
     @Autowired
     private EntityManager entityManager;
+
+    @Autowired
+    private SignupEmailVerificationService emailVerification;
+
+    // 테스트에서는 SMTP를 호출하지 않고 전달된 인증코드만 읽는다.
+    @MockitoBean
+    private SignupMailSender mailSender;
+
+    /** 가입 전 공개 아이디 조회가 정규화와 중복 상태를 처리하는지 확인한다. */
+    @Test
+    void checksLoginIdBeforeAndAfterSignup() throws Exception {
+        String url = "/api/auth/login-id-availability";
+        mvc.perform(get(url).queryParam("loginId", loginId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.available").value(true));
+        signup(validRequest()).andExpect(status().isCreated());
+        mvc.perform(get(url).queryParam("loginId", "  " + loginId.toUpperCase(java.util.Locale.ROOT) + " "))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.available").value(false));
+    }
+
+    /** 메일 발송과 코드 확인을 로그인 없이 호출하고, 코드 재사용 시 거절되는지 확인한다. */
+    @Test
+    void issuesEmailProofThroughPublicEndpoints() throws Exception {
+        String email = loginId + "@example.test";
+        postJson(EMAIL_URL, Map.of("email", email))
+                .andExpect(status().isAccepted())
+                .andExpect(jsonPath("$.data.expiresInSeconds").value(600))
+                .andExpect(jsonPath("$.data.resendAfterSeconds").value(60));
+        String code = sentCode(email);
+        Map<String, String> confirmation = Map.of("email", email, "code", code);
+        postJson(EMAIL_URL + "/confirm", confirmation)
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.emailVerificationToken").isString());
+        postJson(EMAIL_URL + "/confirm", confirmation)
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("AUTH_007"));
+    }
+
+    /** 재발송 대기 중 요청과, 다섯 번 실패한 뒤의 올바른 코드도 거절한다. */
+    @Test
+    void limitsResendsAndWrongCodeAttempts() throws Exception {
+        String email = loginId + "@example.test";
+        postJson(EMAIL_URL, Map.of("email", email)).andExpect(status().isAccepted());
+        String code = sentCode(email);
+        postJson(EMAIL_URL, Map.of("email", email))
+                .andExpect(status().isTooManyRequests())
+                .andExpect(jsonPath("$.code").value("AUTH_008"));
+        String wrong = code.equals("000000") ? "000001" : "000000";
+        for (int attempt = 0; attempt < 5; attempt++) {
+            postJson(EMAIL_URL + "/confirm", Map.of("email", email, "code", wrong))
+                    .andExpect(status().isBadRequest());
+        }
+        postJson(EMAIL_URL + "/confirm", Map.of("email", email, "code", code))
+                .andExpect(status().isBadRequest());
+    }
+
+    /** 만료된 인증코드의 사용을 거절한다. */
+    @Test
+    void rejectsExpiredEmailCode() throws Exception {
+        String email = loginId + "@example.test";
+        postJson(EMAIL_URL, Map.of("email", email)).andExpect(status().isAccepted());
+        entityManager.flush();
+        jdbc.update("update signup_email_verifications set code_expires_at = ? where email = ?",
+                java.sql.Timestamp.valueOf("2000-01-01 00:00:00"), email);
+        entityManager.clear();
+        postJson(EMAIL_URL + "/confirm", Map.of("email", email, "code", sentCode(email)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("AUTH_007"));
+    }
+
+    /** 다른 이메일에 발급된 가입 증명으로는 계정을 만들 수 없다. */
+    @Test
+    void rejectsProofForAnEditedEmail() throws Exception {
+        Map<String, Object> request = validRequest();
+        request.put("email", "another-" + loginId + "@example.test");
+        signup(request).andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("AUTH_009"));
+        assertAccountNotSaved();
+    }
+
+    /** 가입에 이미 사용한 증명으로 다른 아이디를 등록할 수 없다. */
+    @Test
+    void rejectsReusedEmailProof() throws Exception {
+        var request = validRequest();
+        signup(request).andExpect(status().isCreated());
+        request.put("loginId", "other-" + loginId);
+        request.put("nickname", "other-" + loginId.substring("signup-test-".length()));
+        signup(request).andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("AUTH_009"));
+    }
+
+    /** 등록된 이메일도 발송 응답은 동일하고, 올바른 코드로 확인한 뒤에만 가입 여부를 알려준다. */
+    @Test
+    void disclosesDuplicateEmailOnlyAfterCodeConfirmation() throws Exception {
+        String email = loginId + "@example.test";
+        insertExistingUser(email);
+        postJson(EMAIL_URL, Map.of("email", email)).andExpect(status().isAccepted());
+        postJson(EMAIL_URL + "/confirm", Map.of("email", email, "code", sentCode(email)))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("AUTH_002"));
+    }
 
     /** 일반 JSON 가입 후 소비자 역할, 비밀번호 해시, 약관 동의 두 건이 저장되는지 확인한다. */
     @Test
@@ -124,36 +232,34 @@ class SignupApiTests {
     /** 비로그인 상태에서도 사용 가능 여부와 안내 메시지를 조회할 수 있다. */
     @Test
     void checksNicknameAvailabilityWithoutLogin() throws Exception {
-        mvc.perform(get(NICKNAME_URL).queryParam("nickname", "새 약이"))
+        mvc.perform(get(NICKNAME_URL).queryParam("nickname", loginId))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.success").value(true))
                 .andExpect(jsonPath("$.data.available").value(true))
                 .andExpect(jsonPath("$.message").value("사용 가능한 닉네임입니다."));
     }
 
-    /** 띄어쓰기, 탭, 유니코드 공백이 달라도 같은 닉네임으로 응답하고 표시값은 보존한다. */
+    /** 가입 후에는 같은 닉네임을 조회하면 사용 불가로 응답한다. */
     @Test
-    void ignoresWhitespaceWhenComparingNicknames() throws Exception {
+    void reportsStoredNicknameAsUnavailable() throws Exception {
         Map<String, Object> request = validRequest();
-        String suffix = loginId.substring("signup-test-".length());
-        request.put("nickname", "  약  이" + suffix + "  ");
         signup(request).andExpect(status().isCreated());
 
-        mvc.perform(get(NICKNAME_URL).queryParam("nickname", "약\t이\u00a0" + suffix))
+        mvc.perform(get(NICKNAME_URL).queryParam("nickname", loginId))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.success").value(true))
                 .andExpect(jsonPath("$.data.available").value(false))
                 .andExpect(jsonPath("$.message").value("이미 사용 중인 닉네임입니다."));
         assertThat(jdbc.queryForObject("select nickname from users where login_id = ?", String.class, loginId))
-                .isEqualTo("약  이" + suffix);
+                .isEqualTo(loginId);
     }
 
-    /** 공백이 없는 값으로 다시 가입해도 비교 키가 같으면 중복으로 거절한다. */
+    /** 기존 닉네임을 다른 아이디와 이메일로 등록해도 중복으로 거절한다. */
     @Test
-    void rejectsEquivalentNicknameDuringSignup() throws Exception {
+    void rejectsDuplicateNicknameDuringSignup() throws Exception {
         Map<String, Object> request = validRequest();
         String suffix = loginId.substring("signup-test-".length());
-        request.put("nickname", "약 이" + suffix);
+        request.put("nickname", "약이" + suffix);
         signup(request).andExpect(status().isCreated());
 
         request.put("loginId", "other-" + loginId);
@@ -164,9 +270,10 @@ class SignupApiTests {
                 .andExpect(jsonPath("$.code").value("AUTH_004"));
     }
 
-    /** 빈 값 또는 길이 제한 위반은 조회와 가입에서 같은 오류를 반환한다. */
+    /** 빈 값, 앞뒤 또는 내부의 공백, 길이 제한 위반을 조회와 가입에서 동일하게 거절한다. */
     @ParameterizedTest
-    @ValueSource(strings = {" \t\u00a0", "123456789012345678901234567890123456789012345678901"})
+    @ValueSource(strings = {"", " 약이", "약이 ", "약 이", "약\t이", "약\u00a0이",
+            "123456789012345678901234567890123456789012345678901"})
     void rejectsInvalidNicknameInBothEndpoints(String nickname) throws Exception {
         mvc.perform(get(NICKNAME_URL).queryParam("nickname", nickname))
                 .andExpect(status().isBadRequest())
@@ -201,6 +308,18 @@ class SignupApiTests {
         signup(request).andExpect(status().isCreated());
         assertThat(jdbc.queryForObject("select phone_number from users where login_id = ?", String.class, loginId))
                 .isEqualTo("01012345678");
+    }
+
+    /** 기존 이동전화 식별번호도 길이에 맞으면 허용하고 하이픈 없이 저장한다. */
+    @ParameterizedTest
+    @ValueSource(strings = {"0111234567", "011-123-4567", "01612345678", "017-1234-5678",
+            "0181234567", "019-1234-5678"})
+    void acceptsLegacyMobileNumbers(String phoneNumber) throws Exception {
+        Map<String, Object> request = validRequest();
+        request.put("phoneNumber", phoneNumber);
+        signup(request).andExpect(status().isCreated());
+        assertThat(jdbc.queryForObject("select phone_number from users where login_id = ?", String.class, loginId))
+                .isEqualTo(phoneNumber.replace("-", ""));
     }
 
     /** 멀티파트에서 선택 사진을 생략하면 가입에 성공하고 사진 키는 NULL인지 확인한다. */
@@ -321,11 +440,9 @@ class SignupApiTests {
     /** 아이디가 달라도 이미 등록된 이메일에는 이메일 중복 코드를 반환하는지 확인한다. */
     @Test
     void rejectsDuplicateEmailEvenWhenTheLoginIdIsDifferent() throws Exception {
-        signup(validRequest())
-                .andExpect(status().isCreated());
-
         Map<String, Object> duplicate = validRequest();
-        duplicate.put("loginId", "another-" + loginId);
+        // 코드 확인 직후 다른 경로에서 이메일이 선점된 경우를 재현한다.
+        insertExistingUser((String) duplicate.get("email"));
 
         signup(duplicate)
                 .andExpect(status().isConflict())
@@ -334,9 +451,30 @@ class SignupApiTests {
 
     /** 파일 없는 가입을 JSON 요청으로 전송한다. */
     private ResultActions signup(Map<String, Object> request) throws Exception {
-        return mvc.perform(post(SIGNUP_URL)
+        return postJson(SIGNUP_URL, request);
+    }
+
+    /** 각 인증 요청을 JSON으로 전송한다. */
+    private ResultActions postJson(String url, Map<String, ?> request) throws Exception {
+        return mvc.perform(post(url)
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(JSON.writeValueAsString(request)));
+    }
+
+    /** 가짜 발송기로 전달된 이메일 인증코드를 얻는다. */
+    private String sentCode(String email) {
+        var code = ArgumentCaptor.forClass(String.class);
+        verify(mailSender).sendCode(eq(email), code.capture());
+        return code.getValue();
+    }
+
+    /** 이미 사용 중인 이메일을 로컬 테스트 트랜잭션 안에서 준비한다. */
+    private void insertExistingUser(String email) {
+        String existing = "existing-" + loginId.substring("signup-test-".length());
+        jdbc.update("""
+                insert into users (login_id, email, nickname, role, full_name, phone_number)
+                values (?, ?, ?, 'CONSUMER', '기존 회원', '01012345678')
+                """, existing, email, existing);
     }
 
     /** JSON 가입 파트와 지정한 개수의 사진 파트로 멀티파트 요청을 구성한다. */
@@ -372,7 +510,7 @@ class SignupApiTests {
     /** 누락 시 가입을 거절해야 하는 JSON 필드 목록이다. */
     private static Stream<String> requiredFields() {
         return Stream.of("loginId", "password", "email", "fullName", "nickname",
-                "age", "gender", "phoneNumber", "regionCode", "consents");
+                "age", "gender", "phoneNumber", "regionCode", "emailVerificationToken", "consents");
     }
 
     /** 필수 약관을 한 종류씩 보내는 테스트에 사용하는 입력 목록이다. */
@@ -393,17 +531,26 @@ class SignupApiTests {
                 Arguments.of("age", 0),
                 Arguments.of("age", 121),
                 Arguments.of("age", 25.5),
-                Arguments.of("phoneNumber", "01112345678"),
+                Arguments.of("phoneNumber", "01212345678"),
+                Arguments.of("phoneNumber", "01512345678"),
+                Arguments.of("phoneNumber", "011123456"),
+                Arguments.of("phoneNumber", "011123456789"),
+                Arguments.of("phoneNumber", "010-123-4567"),
                 Arguments.of("phoneNumber", "01012A45678"),
                 Arguments.of("phoneNumber", "0101234567"));
     }
 
     /** 각 테스트가 필요한 필드만 바꿀 수 있도록 정상 가입 데이터를 새로 만든다. */
     private Map<String, Object> validRequest() {
-        return new HashMap<>(Map.of(
+        String email = loginId + "@example.test";
+        if (verifiedToken == null) {
+            emailVerification.sendCode(email, loginId);
+            verifiedToken = emailVerification.confirmCode(email, sentCode(email));
+        }
+        var request = new HashMap<String, Object>(Map.of(
                 "loginId", loginId,
                 "password", PASSWORD,
-                "email", loginId + "@example.test",
+                "email", email,
                 "fullName", "가입테스트",
                 "nickname", loginId,
                 "age", 25,
@@ -412,6 +559,8 @@ class SignupApiTests {
                 "regionCode", "11560",
                 "consents", List.of(consent(TERMS_OF_SERVICE), consent(PRIVACY_COLLECTION_USE))
         ));
+        request.put("emailVerificationToken", verifiedToken);
+        return request;
     }
 
     /** 테스트에서 사용할 특정 약관 버전의 동의 데이터를 만든다. */

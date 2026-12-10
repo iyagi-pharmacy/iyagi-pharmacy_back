@@ -15,22 +15,30 @@ import org.springframework.security.web.servlet.util.matcher.PathPatternRequestM
 @Configuration
 public class SecurityConfig {
 
-    /** 회원가입과 닉네임 확인을 비로그인으로 허용하고 나머지 요청은 인증을 요구한다. */
+    /** 회원가입과 가입 전 확인 API를 비로그인으로 허용한다. */
     @Bean
     SecurityFilterChain securityFilterChain(HttpSecurity http) {
         var signup = PathPatternRequestMatcher.withDefaults().matcher(HttpMethod.POST, "/api/auth/signup");
         var nicknameAvailability = PathPatternRequestMatcher.withDefaults()
                 .matcher(HttpMethod.GET, "/api/auth/nickname-availability");
+        var loginIdAvailability = PathPatternRequestMatcher.withDefaults()
+                .matcher(HttpMethod.GET, "/api/auth/login-id-availability");
+        var sendEmailCode = PathPatternRequestMatcher.withDefaults()
+                .matcher(HttpMethod.POST, "/api/auth/email-verifications");
+        var confirmEmailCode = PathPatternRequestMatcher.withDefaults()
+                .matcher(HttpMethod.POST, "/api/auth/email-verifications/confirm");
         return http
                 .authorizeHttpRequests(auth -> auth
-                        .requestMatchers(signup, nicknameAvailability).permitAll()
+                        .requestMatchers(signup, nicknameAvailability, loginIdAvailability, sendEmailCode, confirmEmailCode)
+                        .permitAll()
                         .anyRequest().authenticated())
                 // 가입은 기존 세션과 독립적으로 새 계정을 만드는 요청이므로 이 경로만 CSRF 검사에서 제외한다.
-                .csrf(csrf -> csrf.ignoringRequestMatchers(signup))
+                .csrf(csrf -> csrf.ignoringRequestMatchers(signup, sendEmailCode, confirmEmailCode))
                 .exceptionHandling(errors -> errors
                         .authenticationEntryPoint(new HttpStatusEntryPoint(HttpStatus.UNAUTHORIZED)))
                 .build();
     }
+
 
     /** 가입과 이후 로그인에서 공통으로 사용할 BCrypt 비밀번호 인코더다. */
     @Bean

@@ -37,6 +37,19 @@ public class SignupController {
         return ApiResponse.success(new NicknameAvailability(available), message);
     }
 
+    /** 공개 확인과 최종 가입이 같은 규칙으로 아이디를 비교한다. */
+    @GetMapping("/api/auth/login-id-availability")
+    public ApiResponse<LoginIdAvailability> loginIdAvailability(
+            @RequestParam(name = "loginId", required = false) String loginId) {
+        boolean available = signupService.isLoginIdAvailable(loginId);
+        return ApiResponse.success(new LoginIdAvailability(available),
+                available ? "사용 가능한 아이디입니다." : ErrorCode.SIGNUP_DUPLICATE_LOGIN_ID.getMessage());
+    }
+
+    /** 아이디 중복 확인의 데이터 부분이다. */
+    public record LoginIdAvailability(boolean available) {
+    }
+
     /** 닉네임 중복 확인의 데이터 부분이다. */
     public record NicknameAvailability(boolean available) {
     }

@@ -27,42 +27,48 @@ public class SignupService {
 
     // BCrypt의 입력 한도는 글자 수가 아닌 UTF-8 바이트 수를 기준으로 한다.
     private static final int BCRYPT_MAX_BYTES = 72;
-    private static final Pattern WHITESPACE = Pattern.compile("\\s+", Pattern.UNICODE_CHARACTER_CLASS);
-    private static final Pattern OUTER_WHITESPACE = Pattern.compile("\\A\\s+|\\s+\\z", Pattern.UNICODE_CHARACTER_CLASS);
+    private static final Pattern WHITESPACE = Pattern.compile("\\s", Pattern.UNICODE_CHARACTER_CLASS);
 
     private final UserRepository users;
     private final UserConsentRepository userConsents;
     private final PasswordEncoder passwordEncoder;
     private final FileStorageService storage;
+    private final SignupEmailVerificationService emailVerification;
 
     public SignupService(UserRepository users, UserConsentRepository userConsents, PasswordEncoder passwordEncoder,
-                         FileStorageService storage) {
+                         FileStorageService storage, SignupEmailVerificationService emailVerification) {
         this.users = users;
         this.userConsents = userConsents;
         this.passwordEncoder = passwordEncoder;
         this.storage = storage;
+        this.emailVerification = emailVerification;
     }
 
-    /** 가입 시 사용하는 비교 키로 등록 여부를 조회한다. */
+    /** 가입과 같은 공백 규칙을 적용해 닉네임 등록 여부를 조회한다. */
     @Transactional(readOnly = true)
     public boolean isNicknameAvailable(String input) {
-        return !users.existsByNicknameKey(normalizeNickname(input).key());
+        return !users.existsByNickname(validateNickname(input));
+    }
+
+    /** 대소문자와 양끝 공백을 정리한 아이디로 사용 가능 여부를 확인한다. */
+    @Transactional(readOnly = true)
+    public boolean isLoginIdAvailable(String input) {
+        return !users.existsByLoginId(normalizeLoginId(input));
     }
 
     /** 가입 정보와 동의 기록을 한 트랜잭션에서 저장한다. 사진이 있으면 저장 키를 사용자에 연결한다. */
     @Transactional
     public void signup(SignupRequest request, MultipartFile profileImage) {
         // 가입과 중복 검사에서 동일한 값을 사용하도록 아이디와 이메일을 정규화한다.
-        String loginId = request.loginId().strip().toLowerCase(Locale.ROOT);
-        String email = request.email().strip().toLowerCase(Locale.ROOT);
+        String loginId = normalizeLoginId(request.loginId());
+        String email = SignupEmailVerificationService.normalizeEmail(request.email());
         String fullName = request.fullName().strip();
-        Nickname nickname = normalizeNickname(request.nickname());
+        String nickname = validateNickname(request.nickname());
         if (fullName.codePointCount(0, fullName.length()) < 2) {
             throw new BusinessException(ErrorCode.INVALID_FULL_NAME);
         }
         // 정규화 후의 길이, 해시에 전달할 비밀번호 크기, 필수 약관 두 종류를 확인한다.
-        if (loginId.length() > 64 || email.length() > 254
-                || request.password().getBytes(StandardCharsets.UTF_8).length > BCRYPT_MAX_BYTES
+        if (request.password().getBytes(StandardCharsets.UTF_8).length > BCRYPT_MAX_BYTES
                 || request.consents().stream().map(SignupRequest.Consent::type).distinct().count() != 2) {
             throw new BusinessException(ErrorCode.INVALID_INPUT);
         }
@@ -71,11 +77,13 @@ public class SignupService {
         if (users.existsByLoginId(loginId)) {
             throw new BusinessException(ErrorCode.SIGNUP_DUPLICATE_LOGIN_ID);
         }
+        if (users.existsByNickname(nickname)) {
+            throw new BusinessException(ErrorCode.SIGNUP_DUPLICATE_NICKNAME);
+        }
+        // 이메일 소유를 확인한 요청에 한해 최종 중복 여부를 검사한다.
+        emailVerification.consumeToken(email, request.emailVerificationToken());
         if (users.existsByEmail(email)) {
             throw new BusinessException(ErrorCode.SIGNUP_DUPLICATE_EMAIL);
-        }
-        if (users.existsByNicknameKey(nickname.key())) {
-            throw new BusinessException(ErrorCode.SIGNUP_DUPLICATE_NICKNAME);
         }
         if (profileImage != null) {
             ProfileImageValidator.validate(profileImage);
@@ -83,7 +91,7 @@ public class SignupService {
 
         // 비밀번호 원문 대신 해시를 저장하고, 사용자 PK를 기준으로 약관 동의를 연결한다.
         User user = new User(loginId, email, passwordEncoder.encode(request.password()),
-                fullName, nickname.display(), nickname.key(), request.age().byteValue(), request.gender(),
+                fullName, nickname, request.age().byteValue(), request.gender(),
                 request.phoneNumber().replace("-", ""), request.regionCode().strip());
         saveUser(user);
 
@@ -97,20 +105,25 @@ public class SignupService {
         }
     }
 
-    /** 표시에는 내부 공백을 유지하고, 조회와 유니크 제약에 쓰는 키에서는 모든 공백을 제거한다. */
-    private Nickname normalizeNickname(String input) {
-        if (input == null) {
-            throw new BusinessException(ErrorCode.INVALID_NICKNAME);
+    /** 아이디 조회와 가입에서 같은 기준으로 공백, 대소문자, 길이를 처리한다. */
+    private String normalizeLoginId(String input) {
+        if (input == null || input.isBlank() || input.length() > 64) {
+            throw new BusinessException(ErrorCode.INVALID_INPUT);
         }
-        String display = OUTER_WHITESPACE.matcher(input).replaceAll("");
-        String key = WHITESPACE.matcher(display).replaceAll("");
-        if (key.isEmpty() || display.codePointCount(0, display.length()) > 50) {
-            throw new BusinessException(ErrorCode.INVALID_NICKNAME);
+        String loginId = input.strip().toLowerCase(Locale.ROOT);
+        if (loginId.length() > 64) {
+            throw new BusinessException(ErrorCode.INVALID_INPUT);
         }
-        return new Nickname(display, key);
+        return loginId;
     }
 
-    private record Nickname(String display, String key) {
+    /** 앞뒤나 글자 사이에 공백이 있으면 입력을 거절하고, 통과한 문자열을 그대로 사용한다. */
+    private String validateNickname(String input) {
+        if (input == null || input.isEmpty() || input.codePointCount(0, input.length()) > 50
+                || WHITESPACE.matcher(input).find()) {
+            throw new BusinessException(ErrorCode.INVALID_NICKNAME);
+        }
+        return input;
     }
 
     /** 이미지 파일을 먼저 보관하고 등록 트랜잭션이 취소될 경우 파일을 정리한다. */
@@ -144,7 +157,7 @@ public class SignupService {
                 if (key.equals(User.EMAIL_UNIQUE) || constraint.contains(User.EMAIL_UNIQUE + "_index_")) {
                     throw new BusinessException(ErrorCode.SIGNUP_DUPLICATE_EMAIL);
                 }
-                if (key.equals(User.NICKNAME_KEY_UNIQUE) || constraint.contains(User.NICKNAME_KEY_UNIQUE + "_index_")) {
+                if (key.equals(User.NICKNAME_UNIQUE) || constraint.contains(User.NICKNAME_UNIQUE + "_index_")) {
                     throw new BusinessException(ErrorCode.SIGNUP_DUPLICATE_NICKNAME);
                 }
             }

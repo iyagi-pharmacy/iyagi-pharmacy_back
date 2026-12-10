@@ -1,3 +1,4 @@
+-- 이전 버전 이력이다. 현재 코드는 signup-nickname-no-whitespace.sql을 사용한다.
 -- MySQL 8의 iyagi 개발 DB에서 실행한다. 적용 전 가입 요청을 중지한다.
 -- 아래 조회 결과에 중복 그룹이나 빈 키가 있으면 먼저 처리한 뒤 DDL을 실행한다.
 SELECT COUNT(*) AS invalid_nickname_groups

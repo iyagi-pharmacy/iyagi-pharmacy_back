@@ -31,10 +31,13 @@ public record SignupRequest(
         @NotNull @Min(1) @Max(120) @Digits(integer = 3, fraction = 0) BigDecimal age,
         @NotNull Gender gender,
         @NotBlank
-        @Pattern(regexp = "010(?:[0-9]{8}|-[0-9]{4}-[0-9]{4})",
-                message = "010으로 시작하는 11자리 휴대전화 번호를 입력해 주세요.")
+        // 010은 11자리, 기존 01X 식별번호는 10~11자리를 받는다.
+        @Pattern(regexp = "(?:010[0-9]{8}|01[16789][0-9]{7,8}|010-[0-9]{4}-[0-9]{4}|01[16789]-[0-9]{3,4}-[0-9]{4})",
+                message = "010은 11자리, 011·016·017·018·019는 10~11자리 휴대전화 번호를 입력해 주세요.")
         String phoneNumber,
         @NotBlank @Size(max = 20) String regionCode,
+        // 이메일 코드 확인 후 발급받은 일회용 가입 증명이다.
+        @NotBlank @Pattern(regexp = "[A-Za-z0-9_-]{43}") String emailVerificationToken,
         // 동의가 두 건인지 여기서 확인하고, 서로 다른 필수 유형인지는 서비스에서 확인한다.
         @NotNull @Size(min = 2, max = 2) List<@NotNull @Valid Consent> consents
 ) {
