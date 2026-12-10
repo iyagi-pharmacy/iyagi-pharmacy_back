@@ -19,7 +19,8 @@ public enum ErrorCode {
     INVALID_EMAIL_CODE(HttpStatus.BAD_REQUEST, "AUTH_007", "인증코드가 올바르지 않거나 만료됐습니다."),
     EMAIL_VERIFICATION_RATE_LIMITED(HttpStatus.TOO_MANY_REQUESTS, "AUTH_008", "잠시 후 인증코드를 다시 요청해 주세요."),
     INVALID_EMAIL_VERIFICATION_TOKEN(HttpStatus.BAD_REQUEST, "AUTH_009", "이메일 인증을 다시 진행해 주세요."),
-    EMAIL_DELIVERY_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, "AUTH_010", "인증 메일을 보낼 수 없습니다. 잠시 후 다시 시도해 주세요.");
+    EMAIL_DELIVERY_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, "AUTH_010", "인증 메일을 보낼 수 없습니다. 잠시 후 다시 시도해 주세요."),
+    INVALID_REGION_CODE(HttpStatus.BAD_REQUEST, "AUTH_011", "유효한 시·군·구를 선택해 주세요.");
 
     private final HttpStatus status;
     private final String code;

@@ -147,6 +147,16 @@ POST   /api/users/me/consents
 
 회원가입 요청에는 `loginId`, `email`, `password`, `fullName`, `nickname`, `age`, `gender`, `phoneNumber`, `regionCode`, 약관 종류별 `documentVersion`이 필요하다. 소셜 가입은 제공자가 전달하지 않은 필드만 추가 입력한다.
 
+### 회원가입 지역 선택
+
+백엔드는 행정안전부 법정동코드에서 현존 시·군·구의 앞 5자리 코드를 `regions` 테이블에 보관한다. 세종특별자치시는 별도 시·군·구가 없어 `36110`을 선택지로 제공한다. 지역 목록은 `docs/sql/regions.sql`을 MySQL에 실행해 적재하며, 이 파일은 `scripts/generate-regions.ps1`로 공식 ZIP에서 다시 생성할 수 있다. 애플리케이션은 `ddl-auto=validate`이므로 SQL을 먼저 적용해야 시작한다.
+
+- `GET /api/regions/provinces` → `{ "success": true, "data": [{ "code": "11", "name": "서울특별시" }], "code": null, "message": null }`
+- `GET /api/regions/districts?provinceCode=11` → `{ "success": true, "data": [{ "code": "11560", "name": "영등포구" }], "code": null, "message": null }`
+- 두 API는 로그인 없이 호출할 수 있다. 존재하지 않는 시·도 코드는 `400 / AUTH_011`을 반환한다.
+- 가입 요청의 `regionCode`에는 위 시·군·구 응답의 `code`를 전달한다. 존재하지 않는 코드도 `400 / AUTH_011`이다. 화면에 표시할 이름은 지역 조회 응답으로 매핑한다.
+- 로컬 프론트 출처 `http://localhost:5173`은 CORS에 허용된다. 다른 주소를 쓸 때는 백엔드의 `FRONTEND_ORIGINS` 환경 변수에 쉼표로 구분해 추가한다. 쿠키 기반 로그인 요청에는 프론트에서 `credentials: 'include'`를 사용한다.
+
 기본 회원가입은 사진 없이 `application/json`으로 요청하거나, `multipart/form-data`로 요청할 수 있다. 멀티파트의 `signup`은 위 가입 정보를 담은 `application/json` 파트이고, `profileImage`는 선택 파일 파트다. JPG 또는 PNG 한 장(최대 5 MB)을 받을 수 있다. 사진이 없으면 `users.profile_image_storage_key`는 `NULL`이며 화면에서 기본 이미지를 사용한다. 사진을 첨부하면 로컬 저장 경로(`APP_STORAGE_ROOT`, 기본 `./storage`)에 보관하고 DB에는 저장소 키를 남긴다.
 
 - `GET /api/auth/nickname-availability?nickname=약이`는 비로그인 요청을 허용한다. 확인 성공 응답은 HTTP 200, `success: true`, `data.available: true | false`와 안내 메시지를 반환한다. 요청에는 URL 인코딩을 적용한다.

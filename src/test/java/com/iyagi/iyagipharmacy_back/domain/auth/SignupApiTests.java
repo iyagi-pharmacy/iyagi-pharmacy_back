@@ -6,11 +6,14 @@ import static org.mockito.Mockito.verify;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.options;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.iyagi.iyagipharmacy_back.domain.auth.service.SignupEmailVerificationService;
 import com.iyagi.iyagipharmacy_back.domain.auth.service.SignupMailSender;
+import com.iyagi.iyagipharmacy_back.domain.region.entity.Region;
+import com.iyagi.iyagipharmacy_back.domain.region.repository.RegionRepository;
 import jakarta.persistence.EntityManager;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
@@ -23,6 +26,7 @@ import java.util.UUID;
 import java.util.stream.Stream;
 import javax.imageio.ImageIO;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -91,6 +95,51 @@ class SignupApiTests {
 
     @Autowired
     private JdbcTemplate jdbc;
+
+    @Autowired
+    private RegionRepository regions;
+
+    /** 가입 테스트의 지역 코드를 실제 지역 목록에도 등록한다. */
+    @BeforeEach
+    void prepareRegion() {
+        if (!regions.existsById("11560")) {
+            regions.save(new Region("11560", "영등포구", "11", "서울특별시"));
+        }
+    }
+
+    /** 비로그인 상태에서 지역 선택지를 조회하고 존재하지 않는 지역을 거부한다. */
+    @Test
+    void listsRegionsAndRejectsUnknownProvince() throws Exception {
+        mvc.perform(get("/api/regions/provinces"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[0].code").value("11"));
+        mvc.perform(get("/api/regions/districts").queryParam("provinceCode", "11"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[0].code").value("11560"));
+        mvc.perform(get("/api/regions/districts").queryParam("provinceCode", "99"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("AUTH_011"));
+    }
+
+    /** Vite 개발 서버의 지역 조회 사전 요청에 허용 출처 헤더를 돌려준다. */
+    @Test
+    void allowsFrontendOriginForRegionRequests() throws Exception {
+        mvc.perform(options("/api/regions/districts")
+                        .header("Origin", "http://localhost:5173")
+                        .header("Access-Control-Request-Method", "GET"))
+                .andExpect(status().isOk())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers
+                        .header().string("Access-Control-Allow-Origin", "http://localhost:5173"));
+    }
+
+    /** 화면 외부에서 임의 지역 코드를 보낸 가입 요청도 서버에서 거부한다. */
+    @Test
+    void rejectsUnknownRegionDuringSignup() throws Exception {
+        Map<String, Object> request = validRequest();
+        request.put("regionCode", "99999");
+        signup(request).andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("AUTH_011"));
+    }
 
     @Autowired
     private PasswordEncoder passwordEncoder;

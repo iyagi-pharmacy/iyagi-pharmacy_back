@@ -1,6 +1,7 @@
 package com.iyagi.iyagipharmacy_back.domain.auth.service;
 
 import com.iyagi.iyagipharmacy_back.domain.auth.dto.SignupRequest;
+import com.iyagi.iyagipharmacy_back.domain.region.repository.RegionRepository;
 import com.iyagi.iyagipharmacy_back.domain.user.entity.User;
 import com.iyagi.iyagipharmacy_back.domain.user.entity.UserConsent;
 import com.iyagi.iyagipharmacy_back.domain.user.repository.UserConsentRepository;
@@ -34,14 +35,17 @@ public class SignupService {
     private final PasswordEncoder passwordEncoder;
     private final FileStorageService storage;
     private final SignupEmailVerificationService emailVerification;
+    private final RegionRepository regions;
 
     public SignupService(UserRepository users, UserConsentRepository userConsents, PasswordEncoder passwordEncoder,
-                         FileStorageService storage, SignupEmailVerificationService emailVerification) {
+                         FileStorageService storage, SignupEmailVerificationService emailVerification,
+                         RegionRepository regions) {
         this.users = users;
         this.userConsents = userConsents;
         this.passwordEncoder = passwordEncoder;
         this.storage = storage;
         this.emailVerification = emailVerification;
+        this.regions = regions;
     }
 
     /** 가입과 같은 공백 규칙을 적용해 닉네임 등록 여부를 조회한다. */
@@ -64,6 +68,11 @@ public class SignupService {
         String email = SignupEmailVerificationService.normalizeEmail(request.email());
         String fullName = request.fullName().strip();
         String nickname = validateNickname(request.nickname());
+        // 가입 화면에서 내려준 현존 시·군·구 코드만 저장한다.
+        String regionCode = request.regionCode().strip();
+        if (!regionCode.matches("[0-9]{5}") || !regions.existsById(regionCode)) {
+            throw new BusinessException(ErrorCode.INVALID_REGION_CODE);
+        }
         if (fullName.codePointCount(0, fullName.length()) < 2) {
             throw new BusinessException(ErrorCode.INVALID_FULL_NAME);
         }
@@ -92,7 +101,7 @@ public class SignupService {
         // 비밀번호 원문 대신 해시를 저장하고, 사용자 PK를 기준으로 약관 동의를 연결한다.
         User user = new User(loginId, email, passwordEncoder.encode(request.password()),
                 fullName, nickname, request.age().byteValue(), request.gender(),
-                request.phoneNumber().replace("-", ""), request.regionCode().strip());
+                request.phoneNumber().replace("-", ""), regionCode);
         saveUser(user);
 
         // 같은 요청에서 동의한 두 약관에는 같은 서버 시각을 기록한다.
