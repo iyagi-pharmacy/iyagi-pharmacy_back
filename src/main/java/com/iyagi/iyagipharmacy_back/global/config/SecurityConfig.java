@@ -1,5 +1,7 @@
 package com.iyagi.iyagipharmacy_back.global.config;
 
+import com.iyagi.iyagipharmacy_back.domain.auth.service.LoginSessionService;
+import com.iyagi.iyagipharmacy_back.global.exception.ErrorCode;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.beans.factory.annotation.Value;
@@ -9,7 +11,9 @@ import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.web.SecurityFilterChain;
-import org.springframework.security.web.authentication.HttpStatusEntryPoint;
+import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
+import org.springframework.security.web.csrf.CookieCsrfTokenRepository;
+import org.springframework.security.web.csrf.CsrfTokenRequestAttributeHandler;
 import org.springframework.security.web.servlet.util.matcher.PathPatternRequestMatcher;
 import org.springframework.web.cors.CorsConfiguration;
 import org.springframework.web.cors.CorsConfigurationSource;
@@ -23,7 +27,8 @@ public class SecurityConfig {
 
     /** 회원가입과 가입 전 확인 API를 비로그인으로 허용한다. */
     @Bean
-    SecurityFilterChain securityFilterChain(HttpSecurity http, CorsConfigurationSource corsConfigurationSource) {
+    SecurityFilterChain securityFilterChain(HttpSecurity http, CorsConfigurationSource corsConfigurationSource,
+                                             LoginSessionService sessions) {
         var signup = PathPatternRequestMatcher.withDefaults().matcher(HttpMethod.POST, "/api/auth/signup");
         var nicknameAvailability = PathPatternRequestMatcher.withDefaults()
                 .matcher(HttpMethod.GET, "/api/auth/nickname-availability");
@@ -37,17 +42,39 @@ public class SecurityConfig {
                 .matcher(HttpMethod.GET, "/api/regions/provinces");
         var districts = PathPatternRequestMatcher.withDefaults()
                 .matcher(HttpMethod.GET, "/api/regions/districts");
+        var login = PathPatternRequestMatcher.withDefaults().matcher(HttpMethod.POST, "/api/auth/login");
+        var me = PathPatternRequestMatcher.withDefaults().matcher(HttpMethod.GET, "/api/auth/me");
+        var logout = PathPatternRequestMatcher.withDefaults().matcher(HttpMethod.POST, "/api/auth/logout");
+        var csrfToken = PathPatternRequestMatcher.withDefaults().matcher(HttpMethod.GET, "/api/auth/csrf");
         return http
                 .cors(cors -> cors.configurationSource(corsConfigurationSource))
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers(signup, nicknameAvailability, loginIdAvailability, sendEmailCode,
-                                confirmEmailCode, provinces, districts)
+                                confirmEmailCode, provinces, districts, login, me, logout, csrfToken)
                         .permitAll()
+                        // 약국 관리 API에는 약국 담당자 역할을 요구한다. 개별 자원 소속 검사는 해당 API에서 수행한다.
+                        .requestMatchers("/api/staff/**").hasRole("PHARMACY_STAFF")
                         .anyRequest().authenticated())
+                .addFilterBefore(new SessionAuthenticationFilter(sessions), UsernamePasswordAuthenticationFilter.class)
                 // 가입은 기존 세션과 독립적으로 새 계정을 만드는 요청이므로 이 경로만 CSRF 검사에서 제외한다.
-                .csrf(csrf -> csrf.ignoringRequestMatchers(signup, sendEmailCode, confirmEmailCode))
+                .csrf(csrf -> csrf.csrfTokenRepository(CookieCsrfTokenRepository.withHttpOnlyFalse())
+                        .csrfTokenRequestHandler(new CsrfTokenRequestAttributeHandler())
+                        .ignoringRequestMatchers(signup, sendEmailCode, confirmEmailCode, login))
                 .exceptionHandling(errors -> errors
-                        .authenticationEntryPoint(new HttpStatusEntryPoint(HttpStatus.UNAUTHORIZED)))
+                        .authenticationEntryPoint((request, response, failure) -> {
+                            ErrorCode code = request.getAttribute(SessionAuthenticationFilter.SESSION_ERROR_ATTRIBUTE)
+                                    == ErrorCode.SESSION_EXPIRED ? ErrorCode.SESSION_EXPIRED : ErrorCode.UNAUTHENTICATED;
+                            response.setStatus(HttpStatus.UNAUTHORIZED.value());
+                            response.setContentType("application/json;charset=UTF-8");
+                            response.getWriter().write("{\"success\":false,\"data\":null,\"code\":\""
+                                    + code.getCode() + "\",\"message\":\"" + code.getMessage() + "\"}");
+                        })
+                        .accessDeniedHandler((request, response, failure) -> {
+                            response.setStatus(HttpStatus.FORBIDDEN.value());
+                            response.setContentType("application/json;charset=UTF-8");
+                            response.getWriter().write("{\"success\":false,\"data\":null,\"code\":\"FORBIDDEN\","
+                                    + "\"message\":\"접근 권한이 없습니다.\"}");
+                        }))
                 .build();
     }
 
