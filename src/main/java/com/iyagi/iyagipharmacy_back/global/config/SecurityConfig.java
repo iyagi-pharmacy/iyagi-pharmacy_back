@@ -28,7 +28,12 @@ public class SecurityConfig {
     /** 회원가입과 가입 전 확인 API를 비로그인으로 허용한다. */
     @Bean
     SecurityFilterChain securityFilterChain(HttpSecurity http, CorsConfigurationSource corsConfigurationSource,
-                                             LoginSessionService sessions) {
+                                             LoginSessionService sessions,
+                                             @Value("${app.auth.cookie-secure:false}") boolean secureCookie,
+                                             @Value("${app.auth.same-site:Lax}") String sameSite) {
+        // 인증 쿠키와 CSRF 쿠키가 같은 사이트·HTTPS 정책을 써야 교차 사이트 요청에서 함께 전송된다.
+        CookieCsrfTokenRepository csrfRepository = CookieCsrfTokenRepository.withHttpOnlyFalse();
+        csrfRepository.setCookieCustomizer(cookie -> cookie.sameSite(sameSite).secure(secureCookie));
         var signup = PathPatternRequestMatcher.withDefaults().matcher(HttpMethod.POST, "/api/auth/signup");
         var nicknameAvailability = PathPatternRequestMatcher.withDefaults()
                 .matcher(HttpMethod.GET, "/api/auth/nickname-availability");
@@ -57,7 +62,7 @@ public class SecurityConfig {
                         .anyRequest().authenticated())
                 .addFilterBefore(new SessionAuthenticationFilter(sessions), UsernamePasswordAuthenticationFilter.class)
                 // 가입은 기존 세션과 독립적으로 새 계정을 만드는 요청이므로 이 경로만 CSRF 검사에서 제외한다.
-                .csrf(csrf -> csrf.csrfTokenRepository(CookieCsrfTokenRepository.withHttpOnlyFalse())
+                .csrf(csrf -> csrf.csrfTokenRepository(csrfRepository)
                         .csrfTokenRequestHandler(new CsrfTokenRequestAttributeHandler())
                         .ignoringRequestMatchers(signup, sendEmailCode, confirmEmailCode, login))
                 .exceptionHandling(errors -> errors
