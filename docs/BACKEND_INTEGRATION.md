@@ -147,6 +147,32 @@ POST   /api/users/me/consents
 
 회원가입 요청에는 `loginId`, `email`, `password`, `fullName`, `nickname`, `age`, `gender`, `phoneNumber`, `regionCode`, 약관 종류별 `documentVersion`이 필요하다. 소셜 가입은 제공자가 전달하지 않은 필드만 추가 입력한다.
 
+### 회원가입 지역 선택
+
+백엔드는 행정안전부 법정동코드에서 현존 시·군·구의 앞 5자리 코드를 `regions` 테이블에 보관한다. 세종특별자치시는 별도 시·군·구가 없어 `36110`을 선택지로 제공한다. 지역 목록은 `docs/sql/regions.sql`을 MySQL에 실행해 적재하며, 이 파일은 `scripts/generate-regions.ps1`로 공식 ZIP에서 다시 생성할 수 있다. 애플리케이션은 `ddl-auto=validate`이므로 SQL을 먼저 적용해야 시작한다.
+
+- `GET /api/regions/provinces` → `{ "success": true, "data": [{ "code": "11", "name": "서울특별시" }], "code": null, "message": null }`
+- `GET /api/regions/districts?provinceCode=11` → `{ "success": true, "data": [{ "code": "11560", "name": "영등포구" }], "code": null, "message": null }`
+- 두 API는 로그인 없이 호출할 수 있다. 존재하지 않는 시·도 코드는 `400 / AUTH_011`을 반환한다.
+- 가입 요청의 `regionCode`에는 위 시·군·구 응답의 `code`를 전달한다. 존재하지 않는 코드도 `400 / AUTH_011`이다. 화면에 표시할 이름은 지역 조회 응답으로 매핑한다.
+- 로컬 프론트 출처 `http://localhost:5173`은 CORS에 허용된다. 다른 주소를 쓸 때는 백엔드의 `FRONTEND_ORIGINS` 환경 변수에 쉼표로 구분해 추가한다. 쿠키 기반 로그인 요청에는 프론트에서 `credentials: 'include'`를 사용한다.
+
+기본 회원가입은 사진 없이 `application/json`으로 요청하거나, `multipart/form-data`로 요청할 수 있다. 멀티파트의 `signup`은 위 가입 정보를 담은 `application/json` 파트이고, `profileImage`는 선택 파일 파트다. JPG 또는 PNG 한 장(최대 5 MB)을 받을 수 있다. 사진이 없으면 `users.profile_image_storage_key`는 `NULL`이며 화면에서 기본 이미지를 사용한다. 사진을 첨부하면 로컬 저장 경로(`APP_STORAGE_ROOT`, 기본 `./storage`)에 보관하고 DB에는 저장소 키를 남긴다.
+
+- `GET /api/auth/nickname-availability?nickname=약이`는 비로그인 요청을 허용한다. 확인 성공 응답은 HTTP 200, `success: true`, `data.available: true | false`와 안내 메시지를 반환한다. 요청에는 URL 인코딩을 적용한다.
+- 닉네임은 1~50자이며 앞뒤와 내부 공백을 허용하지 않는다. 공백이 있으면 조회와 가입 모두 `400 / AUTH_005`를 반환하므로 프론트에서도 공백을 임의로 제거하기 전에 입력을 검증한다. 실제 가입에서는 중복 시 `409 / AUTH_004`를 반환한다.
+- 비밀번호는 영문 대문자·소문자와 특수문자를 하나씩 포함하고 8자 이상, UTF-8 기준 72바이트 이하여야 한다. 이름은 앞뒤 공백 제외 두 글자 이상이며 숫자를 포함할 수 없다. 나이는 1~120 사이의 정수다. 전화번호는 `010`이면 11자리, `011·016·017·018·019`이면 10~11자리를 허용한다. 하이픈 형식(`010-1234-5678`, `011-123-4567`, `011-1234-5678`)도 허용하고 숫자만 저장한다. 성별의 화면 표기 '비밀'은 API에서 `OTHER`다.
+- 기존 MySQL에는 서버를 시작하기 전에 [닉네임 공백 금지 마이그레이션](sql/signup-nickname-no-whitespace.sql)을 적용한다. 사전 점검 결과가 0인지 확인한 뒤 적용한다. 이전 `nickname_key` 스크립트를 실행하지 않은 환경에도 새 스크립트만 적용하면 된다.
+
+기본 가입 첫 단계의 추가 API는 다음과 같다.
+
+- `GET /api/auth/login-id-availability?loginId=...`는 비로그인 상태에서 `200`과 `data.available`을 반환한다. 가입 시에도 중복을 재확인한다.
+- `POST /api/auth/email-verifications`에 `{ "email": "user@example.com" }`을 보내면 인증코드를 발송한다. 이미 가입한 주소에도 같은 방식으로 응답한다. 성공은 `202`이며 `data.expiresInSeconds`와 `data.resendAfterSeconds`를 반환한다.
+- `POST /api/auth/email-verifications/confirm`에 `{ "email": "user@example.com", "code": "012345" }`를 보내면 `200`과 `data.emailVerificationToken`을 반환한다. 이 토큰은 20분 동안 해당 이메일의 가입에 사용할 수 있다. 이미 가입한 이메일은 올바른 코드로 확인한 뒤에만 `409 / AUTH_002`를 반환한다.
+- 최종 가입에는 `emailVerificationToken`이 필수다. 사진이 있으면 이 토큰도 멀티파트의 `signup` JSON 안에 넣는다. 성공 시 토큰을 한 번만 소비하며, 이메일 주소를 바꾸면 다시 인증한다.
+- `AUTH_007`은 잘못됐거나 만료된 코드, `AUTH_008`은 발송 제한, `AUTH_009`는 사용할 수 없는 가입 증명, `AUTH_010`은 메일 발송 실패를 뜻한다.
+- 로컬 MySQL에 [이메일 인증 기록 SQL](sql/signup-email-verifications.sql)을 적용한 뒤 서버를 실행한다. 메일 주소와 앱 비밀번호는 `SMTP_USERNAME`, `SMTP_PASSWORD`로 설정한다. 재시작 후에도 인증 증명을 유지하거나 서버를 여러 대 실행하려면 충분히 긴 임의의 비밀값을 `EMAIL_VERIFICATION_HMAC_KEY`에 동일하게 설정한다.
+
 ### 약국
 
 ```text

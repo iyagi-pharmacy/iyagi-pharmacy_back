@@ -1,5 +1,7 @@
 HELP.md
 target/
+# 로컬에서 업로드한 파일
+/storage/
 .mvn/wrapper/maven-wrapper.jar
 !**/src/main/**/target/
 !**/src/test/**/target/
