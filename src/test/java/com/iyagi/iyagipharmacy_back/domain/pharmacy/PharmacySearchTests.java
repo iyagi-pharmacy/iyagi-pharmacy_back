@@ -1,0 +1,211 @@
+package com.iyagi.iyagipharmacy_back.domain.pharmacy;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
+import com.iyagi.iyagipharmacy_back.domain.region.entity.Region;
+import com.iyagi.iyagipharmacy_back.domain.region.repository.RegionRepository;
+import com.iyagi.iyagipharmacy_back.global.exception.BusinessException;
+import com.iyagi.iyagipharmacy_back.global.exception.ErrorCode;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
+import java.time.LocalDate;
+import java.time.ZonedDateTime;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
+import org.springframework.jdbc.datasource.embedded.EmbeddedDatabase;
+import org.springframework.jdbc.datasource.embedded.EmbeddedDatabaseBuilder;
+import org.springframework.jdbc.datasource.embedded.EmbeddedDatabaseType;
+import org.springframework.mock.http.client.MockClientHttpResponse;
+import org.springframework.web.client.RestClient;
+
+class PharmacySearchTests {
+    private final RegionRepository regions = mock(RegionRepository.class);
+    private final EmbeddedDatabase database = new EmbeddedDatabaseBuilder()
+            .generateUniqueName(true).setType(EmbeddedDatabaseType.H2).build();
+    private final NamedParameterJdbcTemplate jdbc = new NamedParameterJdbcTemplate(database);
+
+    @AfterEach
+    void stopDatabase() {
+        database.shutdown();
+    }
+
+    @Test
+    void marksOnlyApprovedKakaoPlacesAsPartners() {
+        jdbc.getJdbcTemplate().execute("""
+                CREATE TABLE pharmacies (
+                    id BIGINT PRIMARY KEY,
+                    external_code VARCHAR(80) UNIQUE,
+                    partnership_status VARCHAR(24),
+                    opening_hours JSON
+                )
+                """);
+        jdbc.getJdbcTemplate().update("""
+                INSERT INTO pharmacies VALUES (42, '8001', 'APPROVED', NULL), (43, '8002', 'PENDING', NULL)
+                """);
+
+        var service = service(HttpStatus.OK, """
+                {
+                  "meta": {"is_end": false},
+                  "documents": [
+                    {"id":"8001","place_name":"승인 약국","x":"126.896","y":"37.526"},
+                    {"id":"8002","place_name":"심사 중 약국","x":"126.895","y":"37.525"},
+                    {"id":"8003","place_name":"일반 약국","x":"126.894","y":"37.524"}
+                  ]
+                }
+                """);
+
+        var result = service.search("11560", "1");
+        assertThat(result.regionName()).isEqualTo("서울특별시 영등포구");
+        assertThat(result.isEnd()).isFalse();
+        assertThat(result.pharmacies()).containsExactly(
+                new PharmacySearchService.PharmacyMarker("8001", 42L, "승인 약국", 37.526, 126.896, true, null, PharmacyHours.Status.UNKNOWN),
+                new PharmacySearchService.PharmacyMarker("8002", null, "심사 중 약국", 37.525, 126.895, false, null, PharmacyHours.Status.UNKNOWN),
+                new PharmacySearchService.PharmacyMarker("8003", null, "일반 약국", 37.524, 126.894, false, null, PharmacyHours.Status.UNKNOWN));
+    }
+
+    @Test
+    void returnsEmptyListWhenKakaoFindsNoPlaces() {
+        var service = service(HttpStatus.OK, """
+                {"meta":{"is_end":true},"documents":[]}
+                """);
+        assertThat(service.search("11560", "1").pharmacies()).isEmpty();
+    }
+
+    @Test
+    void rejectsUnknownRegionBeforeCallingKakao() {
+        var service = service(HttpStatus.OK, "");
+        assertThatThrownBy(() -> service.search("99999", "1"))
+                .isInstanceOfSatisfying(BusinessException.class, error ->
+                        assertThat(error.getErrorCode()).isEqualTo(ErrorCode.INVALID_REGION_CODE));
+    }
+
+    @Test
+    void distinguishesKakaoFailureFromAnEmptyResult() {
+        var service = service(HttpStatus.TOO_MANY_REQUESTS, "{}");
+        assertThatThrownBy(() -> service.search("11560", "1"))
+                .isInstanceOfSatisfying(BusinessException.class, error ->
+                        assertThat(error.getErrorCode()).isEqualTo(ErrorCode.PHARMACY_SEARCH_UNAVAILABLE));
+    }
+
+    @Test
+    void mergesPagedNemcHoursOnlyForAUniqueMatchAndPrefersPartnerHours() {
+        jdbc.getJdbcTemplate().execute("""
+                CREATE TABLE pharmacies (
+                    id BIGINT PRIMARY KEY,
+                    external_code VARCHAR(80) UNIQUE,
+                    partnership_status VARCHAR(24),
+                    opening_hours VARCHAR(1000)
+                )
+                """);
+        jdbc.getJdbcTemplate().update("INSERT INTO pharmacies VALUES (42, '8002', 'APPROVED', ?)",
+                """
+                {"1":{"opensAt":"11:00","closesAt":"12:00"},"2":{"opensAt":"11:00","closesAt":"12:00"},
+                 "3":{"opensAt":"11:00","closesAt":"12:00"},"4":{"opensAt":"11:00","closesAt":"12:00"},
+                 "5":{"opensAt":"11:00","closesAt":"12:00"},"6":{"opensAt":"11:00","closesAt":"12:00"},
+                 "7":{"opensAt":"11:00","closesAt":"12:00"}}
+                """);
+        var calls = new AtomicInteger();
+        var nemc = new NemcPharmacyClient(RestClient.builder().requestInterceptor((request, bytes, execution) -> {
+            int page = calls.incrementAndGet();
+            assertThat(request.getURI().getRawQuery()).contains("serviceKey=test%2Bkey%3D", "pageNo=" + page);
+            String item = page == 1 ? item("같은이름약국", "공공로 99", "02-111-9999")
+                    : item("같은이름약국", "공공로 1", "02-111-1111")
+                    + item("제휴약국", "공공로 2", "02-111-2222");
+            var response = new MockClientHttpResponse(("""
+                    <response><header><resultCode>00</resultCode></header><body>
+                    <numOfRows>2</numOfRows><totalCount>3</totalCount><items>%s</items>
+                    </body></response>
+                    """).formatted(item).getBytes(StandardCharsets.UTF_8), HttpStatus.OK);
+            response.getHeaders().setContentType(MediaType.APPLICATION_XML);
+            return response;
+        }), "test%2Bkey%3D");
+
+        var service = service(HttpStatus.OK, """
+                {"meta":{"is_end":true},"documents":[
+                  {"id":"8001","place_name":"같은이름약국","phone":"021111111","x":"126.896","y":"37.526"},
+                  {"id":"8002","place_name":"제휴약국","phone":"02-111-2222","x":"126.896","y":"37.526"},
+                  {"id":"8003","place_name":"같은이름약국","phone":"02-111-3333","x":"126.896","y":"37.526"}
+                ]}
+                """, nemc);
+        var result = service.search("11560", "1");
+        assertThat(calls).hasValue(2);
+        assertThat(result.pharmacies()).extracting(PharmacySearchService.PharmacyMarker::todayOpeningHours)
+                .containsExactly(new PharmacyHours.Hours("08:30", "19:00"),
+                        new PharmacyHours.Hours("11:00", "12:00"), null);
+        assertThat(result.pharmacies().getLast().openingStatus()).isEqualTo(PharmacyHours.Status.UNKNOWN);
+    }
+
+    @Test
+    void distinguishesHolidayHoursAndPreviousDaysOvernightHours() {
+        var hours = new PharmacyHours(Map.of(1, new PharmacyHours.Hours("22:00", "02:00"),
+                2, new PharmacyHours.Hours("09:00", "18:00"), 8, new PharmacyHours.Hours("10:00", "12:00")));
+        var holidays = Set.of(LocalDate.parse("2026-12-15"));
+        assertThat(hours.statusAt(ZonedDateTime.parse("2026-12-15T01:59:00+09:00"), holidays))
+                .isEqualTo(PharmacyHours.Status.OPEN);
+        assertThat(hours.statusAt(ZonedDateTime.parse("2026-12-15T09:30:00+09:00"), holidays))
+                .isEqualTo(PharmacyHours.Status.CLOSED);
+        assertThat(hours.statusAt(ZonedDateTime.parse("2026-12-16T09:30:00+09:00"), holidays))
+                .isEqualTo(PharmacyHours.Status.UNKNOWN);
+    }
+
+    @Test
+    void keepsKakaoMarkersWhenNemcFails() {
+        jdbc.getJdbcTemplate().execute("""
+                CREATE TABLE pharmacies (
+                    id BIGINT PRIMARY KEY, external_code VARCHAR(80), partnership_status VARCHAR(24),
+                    opening_hours VARCHAR(1000)
+                )
+                """);
+        var nemc = new NemcPharmacyClient(RestClient.builder().requestInterceptor((request, bytes, execution) ->
+                new MockClientHttpResponse(new byte[0], HttpStatus.SERVICE_UNAVAILABLE)), "test");
+        var result = service(HttpStatus.OK, """
+                {"meta":{"is_end":true},"documents":[
+                  {"id":"8001","place_name":"일반약국","x":"126.896","y":"37.526"}
+                ]}
+                """, nemc).search("11560", "1");
+        assertThat(result.pharmacies()).singleElement().satisfies(marker -> {
+            assertThat(marker.latitude()).isEqualTo(37.526);
+            assertThat(marker.todayOpeningHours()).isNull();
+            assertThat(marker.openingStatus()).isEqualTo(PharmacyHours.Status.UNKNOWN);
+        });
+    }
+
+    private String item(String name, String address, String phone) {
+        var item = new StringBuilder("<item><dutyName>%s</dutyName><dutyAddr>%s</dutyAddr><dutyTel1>%s</dutyTel1>"
+                .formatted(name, address, phone));
+        for (int day = 1; day <= 7; day++) {
+            item.append("<dutyTime%1$ds>0830</dutyTime%1$ds><dutyTime%1$dc>1900</dutyTime%1$dc>".formatted(day));
+        }
+        return item.append("</item>").toString();
+    }
+
+    private PharmacySearchService service(HttpStatus status, String body) {
+        return service(status, body, mock(NemcPharmacyClient.class));
+    }
+
+    private PharmacySearchService service(HttpStatus status, String body, NemcPharmacyClient nemc) {
+        when(regions.findById("11560")).thenReturn(Optional.of(
+                new Region("11560", "영등포구", "11", "서울특별시")));
+        var builder = RestClient.builder().requestInterceptor((request, bytes, execution) -> {
+            assertThat(request.getURI().getPath()).isEqualTo("/v2/local/search/keyword.json");
+            assertThat(URLDecoder.decode(request.getURI().getRawQuery(), StandardCharsets.UTF_8))
+                    .contains("query=서울특별시 영등포구 약국", "category_group_code=PM9", "page=1");
+            assertThat(request.getHeaders().getFirst(HttpHeaders.AUTHORIZATION)).isEqualTo("KakaoAK test-key");
+            var response = new MockClientHttpResponse(body.getBytes(StandardCharsets.UTF_8), status);
+            response.getHeaders().setContentType(MediaType.APPLICATION_JSON);
+            return response;
+        });
+        return new PharmacySearchService(regions, jdbc, builder, nemc, "test-key", "");
+    }
+}

@@ -1,0 +1,22 @@
+package com.iyagi.iyagipharmacy_back.domain.pharmacy;
+
+import com.iyagi.iyagipharmacy_back.global.response.ApiResponse;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+
+@RestController
+public class PharmacyController {
+    private final PharmacySearchService search;
+
+    public PharmacyController(PharmacySearchService search) {
+        this.search = search;
+    }
+
+    @GetMapping("/api/pharmacies")
+    public ApiResponse<PharmacySearchService.SearchPage> search(
+            @RequestParam(defaultValue = "") String regionCode,
+            @RequestParam(defaultValue = "1") String page) {
+        return ApiResponse.success(search.search(regionCode, page));
+    }
+}
