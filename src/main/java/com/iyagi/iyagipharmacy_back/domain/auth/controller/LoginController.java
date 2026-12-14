@@ -84,10 +84,12 @@ public class LoginController {
                     user.getId());
             pharmacyId = ids.isEmpty() ? null : ids.getFirst();
         }
-        return new UserInfo(user.getId(), user.getLoginId(), user.getNickname(), user.getRole(), pharmacyId);
+        return new UserInfo(user.getId(), user.getLoginId(), user.getNickname(), user.getRole(), pharmacyId,
+                user.getRegionCode());
     }
 
     public record LoginRequest(@NotBlank String loginId, @NotBlank String password, @NotNull Boolean autoLogin) { }
-    public record UserInfo(Long id, String loginId, String nickname, User.Role role, Long pharmacyId) { }
+    public record UserInfo(Long id, String loginId, String nickname, User.Role role, Long pharmacyId,
+                           String regionCode) { }
     public record CsrfInfo(String headerName, String token) { }
 }

@@ -149,7 +149,7 @@ POST   /api/users/me/consents
 
 ### 기본 로그인과 세션
 
-- `POST /api/auth/login`: `{ "loginId": "user01", "password": "...", "autoLogin": false }`. 성공 응답은 기존 `ApiResponse` 형식의 `data: { id, loginId, nickname, role, pharmacyId }`이며, `IYAGI_SESSION` HttpOnly 쿠키를 설정한다. 토큰은 본문에 포함하지 않는다.
+- `POST /api/auth/login`: `{ "loginId": "user01", "password": "...", "autoLogin": false }`. 성공 응답은 기존 `ApiResponse` 형식의 `data: { id, loginId, nickname, role, pharmacyId, regionCode }`이며, `IYAGI_SESSION` HttpOnly 쿠키를 설정한다. 토큰은 본문에 포함하지 않는다.
 - `autoLogin: false`는 8시간, `true`는 14일의 **고정 만료** 세션이다. 서버는 `user_sessions.token_hash`의 `VARBINARY` 형식에 맞춰 SHA-256 해시 32바이트와 사용자 ID, 만료 시각, 철회 시각을 저장한다. `autoLogin`은 필수 불리언이다.
 - `GET /api/auth/me`: 같은 사용자 정보를 반환한다. 쿠키 없음은 `401 / UNAUTHENTICATED`, 만료 또는 철회는 `401 / SESSION_EXPIRED`다. DB에 없는 토큰도 `UNAUTHENTICATED`다.
 - `POST /api/auth/logout`: 가능한 서버 세션을 철회하고 쿠키를 즉시 만료한다. 이미 로그아웃했거나 쿠키가 없어도 `200`과 `{ "success": true, "data": null, "code": null, "message": null }`을 반환한다.
