@@ -190,7 +190,6 @@ POST   /api/users/me/consents
 
 ```text
 GET    /api/pharmacies?query=&openNow=&pickupAvailable=&lat=&lng=&page=
-GET    /api/pharmacies/{pharmacyId}
 POST   /api/pharmacy-partnerships
 GET    /api/pharmacy-partnerships/me
 ```
@@ -233,6 +232,30 @@ GET    /api/pharmacy-partnerships/me
 - `todayOpeningHours`는 한국 시간 기준 당일 일정이며 `null`일 수 있다. 시간은 `HH:mm` 문자열이고 자정 마감은 `24:00`이다. `openingStatus`는 등록된 일정 기준 `OPEN`, `CLOSED`, `UNKNOWN` 중 하나다. 전날 밤부터 이어지는 영업 구간도 포함한다.
 - 승인 제휴 약국의 `opening_hours` JSON은 `{"1":{"opensAt":"09:00","closesAt":"18:00"}}` 형식으로 읽는다. 키 `1~7`은 월~일요일, `8`은 공휴일이다. 읽을 수 있는 등록 일정이 없으면 공공데이터를 사용한다.
 - `PHARMACY_HOLIDAY_DATES`에 공휴일 날짜를 ISO 형식으로 쉼표로 구분해 설정한다. 설정된 날짜에는 공휴일 운영시간을 사용하며, 해당 시간이 비어 있으면 상태는 `UNKNOWN`이다. 자동 공휴일 조회는 연결되어 있지 않다.
+
+#### 약국 상세
+
+- 일반 약국은 세션 쿠키를 포함해 `GET /api/pharmacies/kakao/{externalId}?regionCode=11560`를 호출한다. 지역 검색에서 조회할 수 있는 최대 3페이지에서 카카오 장소 ID로 찾는다. 상세 URL을 만들 때 `regionCode`를 포함한다.
+- 상세 API의 `data`는 아래 형식이다. 운영시간 키 `1~7`은 월~일요일, `8`은 공휴일이다. 일정 일부만 확인되면 확인된 키만 내려가고, 확인된 일정이 없으면 `openingHours`는 `null`이다. 전화번호·좌표·외부 ID도 자료에 따라 `null`일 수 있다.
+
+```json
+{
+  "externalId": "10037033",
+  "pharmacyId": 1,
+  "name": "태평양약국",
+  "address": "경기도 의정부시 태평로90번길 3",
+  "phone": "031-846-2966",
+  "latitude": 37.740576,
+  "longitude": 127.051966,
+  "partnershipApproved": true,
+  "openingHours": { "1": { "opensAt": "08:30", "closesAt": "20:20" } },
+  "todayOpeningHours": { "opensAt": "08:30", "closesAt": "20:20" },
+  "openingStatus": "OPEN"
+}
+```
+
+- 승인 약국으로 매칭되면 DB에 등록된 일정을 우선 사용한다. 등록 일정이 없으면 지역 공공데이터에서 이름과 주소 또는 전화번호가 일치하는 후보가 한 건일 때만 운영시간을 보완한다. 공공데이터 조회 실패에도 기본 정보는 반환한다.
+- 약국을 찾지 못하면 `404 / PHARMACY_NOT_FOUND`, 지역 코드가 잘못되면 `400 / AUTH_011`, 카카오 조회가 실패하면 `503 / PHARMACY_SEARCH_UNAVAILABLE`을 반환한다.
 
 ### 소비자 예약·결제
 

@@ -55,17 +55,12 @@ public class PharmacySearchService {
     }
 
     public SearchPage search(String regionCode, String page) {
-        if (!regionCode.matches("[0-9]{5}")) {
-            throw new BusinessException(ErrorCode.INVALID_REGION_CODE);
-        }
+        Region region = requireRegion(regionCode);
         if (!page.matches("[1-3]")) {
             throw new BusinessException(ErrorCode.INVALID_INPUT);
         }
 
-        Region region = regions.findById(regionCode)
-                .orElseThrow(() -> new BusinessException(ErrorCode.INVALID_REGION_CODE));
-        String regionName = region.getProvinceName().equals(region.getName())
-                ? region.getName() : region.getProvinceName() + " " + region.getName();
+        String regionName = regionName(region);
 
         JsonNode results = searchKakao(regionName, page);
         JsonNode documents = results.path("documents");
@@ -85,6 +80,49 @@ public class PharmacySearchService {
 
         return new SearchPage(regionCode, regionName, Integer.parseInt(page),
                 results.path("meta").path("is_end").asBoolean(), pharmacies);
+    }
+
+    public PharmacyDetail kakaoDetail(String externalId, String regionCode) {
+        Region region = requireRegion(regionCode);
+        if (!externalId.matches("[0-9]{1,80}")) {
+            throw new BusinessException(ErrorCode.INVALID_INPUT);
+        }
+        String name = regionName(region);
+        for (int page = 1; page <= 3; page++) {
+            JsonNode result = searchKakao(name, Integer.toString(page));
+            var found = result.path("documents").valueStream()
+                    .filter(document -> externalId.equals(document.path("id").asText("")))
+                    .findFirst();
+            if (found.isPresent()) {
+                Place place = Place.from(found.get());
+                ApprovedPharmacy partner = approvedPharmacies(List.of(place)).get(place.id());
+                PharmacyHours hours = partner == null ? null : partner.hours();
+                if (hours == null) hours = matchingHours(place, nemc.search(region));
+                return detail(place, partner == null ? null : partner.id(), hours);
+            }
+            if (result.path("meta").path("is_end").asBoolean()) break;
+        }
+        throw new BusinessException(ErrorCode.PHARMACY_NOT_FOUND);
+    }
+
+    private Region requireRegion(String code) {
+        if (!code.matches("[0-9]{5}")) throw new BusinessException(ErrorCode.INVALID_REGION_CODE);
+        return regions.findById(code).orElseThrow(() -> new BusinessException(ErrorCode.INVALID_REGION_CODE));
+    }
+
+    private String regionName(Region region) {
+        return region.getProvinceName().equals(region.getName())
+                ? region.getName() : region.getProvinceName() + " " + region.getName();
+    }
+
+    private PharmacyDetail detail(Place place, Long pharmacyId, PharmacyHours hours) {
+        ZonedDateTime now = ZonedDateTime.now(ZoneId.of("Asia/Seoul"));
+        String address = place.roadAddress().isBlank() ? place.address() : place.roadAddress();
+        return new PharmacyDetail(place.id(), pharmacyId, place.name(), address,
+                place.phone().isBlank() ? null : place.phone(), place.latitude(), place.longitude(),
+                pharmacyId != null, hours == null ? null : hours.days(),
+                hours == null ? null : hours.forDate(now.toLocalDate(), holidays),
+                hours == null ? PharmacyHours.Status.UNKNOWN : hours.statusAt(now, holidays));
     }
 
     private JsonNode searchKakao(String regionName, String page) {
@@ -160,7 +198,7 @@ public class PharmacySearchService {
 
     private record ApprovedPharmacy(long id, PharmacyHours hours) { }
 
-    private record Place(String id, String name, double latitude, double longitude,
+    private record Place(String id, String name, Double latitude, Double longitude,
                          String address, String roadAddress, String phone) {
         static Place from(JsonNode document) {
             String id = document.path("id").asText("");
@@ -182,4 +220,9 @@ public class PharmacySearchService {
     public record PharmacyMarker(String externalId, Long pharmacyId, String name, double latitude,
                                  double longitude, boolean partnershipApproved, PharmacyHours.Hours todayOpeningHours,
                                  PharmacyHours.Status openingStatus) { }
+
+    public record PharmacyDetail(String externalId, Long pharmacyId, String name, String address, String phone,
+                                 Double latitude, Double longitude, boolean partnershipApproved,
+                                 Map<Integer, PharmacyHours.Hours> openingHours,
+                                 PharmacyHours.Hours todayOpeningHours, PharmacyHours.Status openingStatus) { }
 }
