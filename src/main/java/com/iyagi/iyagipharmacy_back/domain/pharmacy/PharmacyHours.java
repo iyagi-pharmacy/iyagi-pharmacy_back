@@ -15,7 +15,7 @@ record PharmacyHours(Map<Integer, Hours> days) {
 
     static Hours parse(String opens, String closes) {
         return valid(opens, false) && valid(closes, true) && !opens.equals(closes)
-                ? new Hours(opens, closes) : null;
+                ? new Hours(opens, closes.equals("00:00") ? "24:00" : closes) : null;
     }
 
     static PharmacyHours fromDatabase(JsonNode json) {

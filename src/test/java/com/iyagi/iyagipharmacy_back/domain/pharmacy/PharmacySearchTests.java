@@ -147,6 +147,33 @@ class PharmacySearchTests {
     }
 
     @Test
+    void normalizesMidnightClosingAndUsesNextDayScheduleAtMidnight() {
+        var monday = PharmacyHours.parse("09:00", "00:00");
+        assertThat(monday).isEqualTo(PharmacyHours.parse("09:00", "24:00"));
+        assertThat(monday.closesAt()).isEqualTo("24:00");
+        assertThat(PharmacyHours.parse("00:00", "00:00")).isNull();
+
+        var schedule = new PharmacyHours(Map.of(1, monday, 2, PharmacyHours.parse("09:00", "18:00")));
+        assertThat(schedule.statusAt(ZonedDateTime.parse("2026-12-14T23:59:59+09:00"), Set.of()))
+                .isEqualTo(PharmacyHours.Status.OPEN);
+        assertThat(schedule.statusAt(ZonedDateTime.parse("2026-12-15T00:00:00+09:00"), Set.of()))
+                .isEqualTo(PharmacyHours.Status.CLOSED);
+    }
+
+    @Test
+    void remainsOpenOvernightUntilButNotIncludingNextDayClosingTime() {
+        var overnight = PharmacyHours.parse("22:00", "02:00");
+        assertThat(overnight.closesAt()).isEqualTo("02:00");
+        var schedule = new PharmacyHours(Map.of(1, overnight, 2, PharmacyHours.parse("09:00", "18:00")));
+        assertThat(schedule.statusAt(ZonedDateTime.parse("2026-12-15T00:00:00+09:00"), Set.of()))
+                .isEqualTo(PharmacyHours.Status.OPEN);
+        assertThat(schedule.statusAt(ZonedDateTime.parse("2026-12-15T01:59:59+09:00"), Set.of()))
+                .isEqualTo(PharmacyHours.Status.OPEN);
+        assertThat(schedule.statusAt(ZonedDateTime.parse("2026-12-15T02:00:00+09:00"), Set.of()))
+                .isEqualTo(PharmacyHours.Status.CLOSED);
+    }
+
+    @Test
     void distinguishesHolidayHoursAndPreviousDaysOvernightHours() {
         var hours = new PharmacyHours(Map.of(1, new PharmacyHours.Hours("22:00", "02:00"),
                 2, new PharmacyHours.Hours("09:00", "18:00"), 8, new PharmacyHours.Hours("10:00", "12:00")));
