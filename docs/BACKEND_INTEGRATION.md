@@ -229,7 +229,7 @@ GET    /api/pharmacy-partnerships/me
 - 서버 환경변수 `KAKAO_REST_API_KEY`에 카카오 REST API 키를 설정한다. 키 미설정 또는 외부 조회 실패는 `503 / PHARMACY_SEARCH_UNAVAILABLE`, 유효하지 않은 지역 코드는 `400 / AUTH_011`이다.
 - 제휴 조회는 `pharmacies.external_code`에 저장된 카카오 장소 ID와 `pharmacies.partnership_status = 'APPROVED'`를 기준으로 한다. 기존 외부 코드는 카카오 장소 ID일 때 이 검색 결과와 연동할 수 있다.
 
-- `NEMC_PHARMACY_SERVICE_KEY`를 설정하면 국립중앙의료원 약국 목록에서 같은 지역의 운영시간을 조회한다. 이름과 주소 또는 전화번호가 일치하는 후보가 한 건일 때만 붙인다. 공공 API가 실패하거나 일정이 누락된 마커도 그대로 반환한다.
+- `NEMC_PHARMACY_SERVICE_KEY`를 설정하면 국립중앙의료원 약국 목록에서 같은 지역의 운영시간을 조회한다. 이름과 주소 또는 전화번호가 일치하는 후보가 한 건일 때만 붙인다. 공공 API가 실패하거나 일정이 누락된 마커도 그대로 반환한다. 4초 이내에 전체 페이지를 받은 지역 목록은 지역 코드별로 5분간 서버 메모리에 보관해 카카오 검색의 다음 페이지에서 재사용한다.
 - `todayOpeningHours`는 한국 시간 기준 당일 일정이며 `null`일 수 있다. 시간은 `HH:mm` 문자열이고 자정 마감은 `24:00`이다. `openingStatus`는 등록된 일정 기준 `OPEN`, `CLOSED`, `UNKNOWN` 중 하나다. 전날 밤부터 이어지는 영업 구간도 포함한다.
 - 승인 제휴 약국의 `opening_hours` JSON은 `{"1":{"opensAt":"09:00","closesAt":"18:00"}}` 형식으로 읽는다. 키 `1~7`은 월~일요일, `8`은 공휴일이다. 읽을 수 있는 등록 일정이 없으면 공공데이터를 사용한다.
 - `PHARMACY_HOLIDAY_DATES`에 공휴일 날짜를 ISO 형식으로 쉼표로 구분해 설정한다. 설정된 날짜에는 공휴일 운영시간을 사용하며, 해당 시간이 비어 있으면 상태는 `UNKNOWN`이다. 자동 공휴일 조회는 연결되어 있지 않다.

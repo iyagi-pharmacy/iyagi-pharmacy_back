@@ -125,11 +125,11 @@ class PharmacySearchTests {
             int page = calls.incrementAndGet();
             assertThat(request.getURI().getRawQuery()).contains("serviceKey=test%2Bkey%3D", "pageNo=" + page);
             String item = page == 1 ? item("같은이름약국", "공공로 99", "02-111-9999")
-                    : item("같은이름약국", "공공로 1", "02-111-1111")
+                    + item("다른약국", "공공로 98", "02-111-8888") : item("같은이름약국", "공공로 1", "02-111-1111")
                     + item("제휴약국", "공공로 2", "02-111-2222");
             var response = new MockClientHttpResponse(("""
                     <response><header><resultCode>00</resultCode></header><body>
-                    <numOfRows>2</numOfRows><totalCount>3</totalCount><items>%s</items>
+                    <numOfRows>2</numOfRows><totalCount>4</totalCount><items>%s</items>
                     </body></response>
                     """).formatted(item).getBytes(StandardCharsets.UTF_8), HttpStatus.OK);
             response.getHeaders().setContentType(MediaType.APPLICATION_XML);
@@ -226,6 +226,37 @@ class PharmacySearchTests {
 
         assertThat(calls).hasValue(1);
         assertThat(result).isEmpty();
+    }
+
+    @Test
+    void cachesOnlyCompleteRegionListsAndRefreshesAfterExpiry() {
+        var clock = new AtomicLong();
+        var calls = new AtomicInteger();
+        var nemc = new NemcPharmacyClient(RestClient.builder().requestInterceptor((request, bytes, execution) -> {
+            int call = calls.incrementAndGet();
+            if (call == 2) return new MockClientHttpResponse(new byte[0], HttpStatus.SERVICE_UNAVAILABLE);
+            var response = new MockClientHttpResponse(("""
+                    <response><header><resultCode>00</resultCode></header><body>
+                    <numOfRows>1</numOfRows><totalCount>2</totalCount><items>%s</items>
+                    </body></response>
+                    """).formatted(item("일반약국" + call, "공공로 1", "02-111-1111"))
+                    .getBytes(StandardCharsets.UTF_8), HttpStatus.OK);
+            response.getHeaders().setContentType(MediaType.APPLICATION_XML);
+            return response;
+        }), "test");
+        var region = new Region("11560", "영등포구", "11", "서울특별시");
+        var otherRegion = new Region("11680", "강남구", "11", "서울특별시");
+
+        assertThat(nemc.search(region, clock::get)).isEmpty();
+        var complete = nemc.search(region, clock::get);
+        assertThat(complete).hasSize(2);
+        assertThat(nemc.search(region, clock::get)).isSameAs(complete);
+        assertThat(nemc.search(otherRegion, clock::get)).hasSize(2).isNotEqualTo(complete);
+        assertThat(calls).hasValue(6);
+
+        clock.set(Duration.ofMinutes(5).toNanos());
+        assertThat(nemc.search(region, clock::get)).hasSize(2).isNotEqualTo(complete);
+        assertThat(calls).hasValue(8);
     }
 
     @Test

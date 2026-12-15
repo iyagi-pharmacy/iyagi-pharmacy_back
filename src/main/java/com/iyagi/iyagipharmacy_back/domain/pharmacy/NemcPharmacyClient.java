@@ -8,6 +8,7 @@ import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.function.LongSupplier;
 import javax.xml.XMLConstants;
@@ -31,9 +32,12 @@ class NemcPharmacyClient {
 
     private static final Duration SEARCH_TIMEOUT = Duration.ofSeconds(4);
     private static final Duration PAGE_TIMEOUT = Duration.ofSeconds(2);
+    private static final Duration CACHE_TTL = Duration.ofMinutes(5);
+    private static final int CACHE_MAX_REGIONS = 256;
 
     private final HttpClient httpClient = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(1)).build();
     private final RestClient client;
+    private final LinkedHashMap<String, CachedRegion> cache = new LinkedHashMap<>();
     private final String serviceKey;
 
     NemcPharmacyClient(RestClient.Builder builder,
@@ -58,6 +62,9 @@ class NemcPharmacyClient {
     List<Entry> search(Region region, LongSupplier nanoTime) {
         if (serviceKey.isBlank()) return List.of();
         long startedAt = nanoTime.getAsLong();
+        var cached = cachedEntries(region.getCode(), startedAt);
+        if (cached != null) return cached;
+
         String district = region.getName().equals(region.getProvinceName()) ? "" : region.getName();
         var entries = new ArrayList<Entry>();
         long deadline = startedAt + SEARCH_TIMEOUT.toNanos();
@@ -93,7 +100,12 @@ class NemcPharmacyClient {
                 int pageSize = Integer.parseInt(text(root, "numOfRows"));
                 long completedAt = nanoTime.getAsLong();
                 if (deadline - completedAt <= 0) return List.of();
-                if ((long) page * pageSize >= total) return List.copyOf(entries);
+                if ((long) page * pageSize >= total) {
+                    if (entries.size() != total) return List.of();
+                    var complete = List.copyOf(entries);
+                    remember(region.getCode(), complete, completedAt);
+                    return complete;
+                }
                 if (items.getLength() == 0) return List.of();
             }
         } catch (RestClientException | ParserConfigurationException | SAXException | IOException
@@ -103,6 +115,23 @@ class NemcPharmacyClient {
         }
         return List.of();
     }
+
+    private synchronized List<Entry> cachedEntries(String regionCode, long now) {
+        var cached = cache.get(regionCode);
+        if (cached == null) return null;
+        if (cached.expiresAt() - now > 0) return cached.entries();
+        cache.remove(regionCode);
+        return null;
+    }
+
+    private synchronized void remember(String regionCode, List<Entry> entries, long completedAt) {
+        cache.values().removeIf(cached -> cached.expiresAt() - completedAt <= 0);
+        cache.remove(regionCode);
+        if (cache.size() >= CACHE_MAX_REGIONS) cache.pollFirstEntry();
+        cache.put(regionCode, new CachedRegion(entries, completedAt + CACHE_TTL.toNanos()));
+    }
+
+    private record CachedRegion(List<Entry> entries, long expiresAt) { }
 
     static String text(Element element, String tag) {
         var nodes = element.getElementsByTagName(tag);
