@@ -12,6 +12,8 @@ import java.util.List;
 import javax.xml.XMLConstants;
 import javax.xml.parsers.DocumentBuilderFactory;
 import javax.xml.parsers.ParserConfigurationException;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
@@ -22,6 +24,7 @@ import org.xml.sax.SAXException;
 
 @Component
 class NemcPharmacyClient {
+    private static final Logger log = LoggerFactory.getLogger(NemcPharmacyClient.class);
     private static final int PAGE_SIZE = 100;
     private static final int MAX_PAGES = 15;
 
@@ -30,11 +33,20 @@ class NemcPharmacyClient {
 
     NemcPharmacyClient(RestClient.Builder builder,
                        @Value("${app.pharmacy.nemc-service-key:}") String key) {
-        this.serviceKey = key.contains("%") ? URLDecoder.decode(key.strip(), StandardCharsets.UTF_8) : key.strip();
+        this.serviceKey = normalizeKey(key.strip());
         var requestFactory = new JdkClientHttpRequestFactory(
                 HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(1)).build());
         requestFactory.setReadTimeout(Duration.ofSeconds(2));
         this.client = builder.baseUrl("https://apis.data.go.kr").requestFactory(requestFactory).build();
+    }
+
+    private static String normalizeKey(String key) {
+        try {
+            return key.contains("%") ? URLDecoder.decode(key, StandardCharsets.UTF_8) : key;
+        } catch (IllegalArgumentException exception) {
+            log.warn("NEMC_PHARMACY_SERVICE_KEY의 퍼센트 인코딩이 올바르지 않아 공공 약국 운영시간 조회를 비활성화합니다.");
+            return "";
+        }
     }
 
     List<Entry> search(Region region) {

@@ -19,6 +19,9 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -184,6 +187,19 @@ class PharmacySearchTests {
                 .isEqualTo(PharmacyHours.Status.CLOSED);
         assertThat(hours.statusAt(ZonedDateTime.parse("2026-12-16T09:30:00+09:00"), holidays))
                 .isEqualTo(PharmacyHours.Status.UNKNOWN);
+    }
+
+    @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    void malformedNemcKeyDisablesLookupWithoutExposingKey(CapturedOutput output) {
+        var builder = RestClient.builder().requestInterceptor((request, bytes, execution) -> {
+            throw new AssertionError("A malformed key must not trigger an NEMC request");
+        });
+        var nemc = new NemcPharmacyClient(builder, "test%2Bkey%");
+
+        assertThat(nemc.search(new Region("11560", "영등포구", "11", "서울특별시"))).isEmpty();
+        assertThat(output.getAll()).contains("NEMC_PHARMACY_SERVICE_KEY", "비활성화합니다")
+                .doesNotContain("test%2Bkey%", "test+key", "IllegalArgumentException");
     }
 
     @Test
