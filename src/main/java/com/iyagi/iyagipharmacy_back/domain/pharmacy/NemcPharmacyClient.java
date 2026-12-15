@@ -9,6 +9,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.LongSupplier;
 import javax.xml.XMLConstants;
 import javax.xml.parsers.DocumentBuilderFactory;
 import javax.xml.parsers.ParserConfigurationException;
@@ -28,16 +29,17 @@ class NemcPharmacyClient {
     private static final int PAGE_SIZE = 100;
     private static final int MAX_PAGES = 15;
 
+    private static final Duration SEARCH_TIMEOUT = Duration.ofSeconds(4);
+    private static final Duration PAGE_TIMEOUT = Duration.ofSeconds(2);
+
+    private final HttpClient httpClient = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(1)).build();
     private final RestClient client;
     private final String serviceKey;
 
     NemcPharmacyClient(RestClient.Builder builder,
                        @Value("${app.pharmacy.nemc-service-key:}") String key) {
         this.serviceKey = normalizeKey(key.strip());
-        var requestFactory = new JdkClientHttpRequestFactory(
-                HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(1)).build());
-        requestFactory.setReadTimeout(Duration.ofSeconds(2));
-        this.client = builder.baseUrl("https://apis.data.go.kr").requestFactory(requestFactory).build();
+        this.client = builder.baseUrl("https://apis.data.go.kr").build();
     }
 
     private static String normalizeKey(String key) {
@@ -50,15 +52,24 @@ class NemcPharmacyClient {
     }
 
     List<Entry> search(Region region) {
+        return search(region, System::nanoTime);
+    }
+
+    List<Entry> search(Region region, LongSupplier nanoTime) {
         if (serviceKey.isBlank()) return List.of();
+        long startedAt = nanoTime.getAsLong();
         String district = region.getName().equals(region.getProvinceName()) ? "" : region.getName();
         var entries = new ArrayList<Entry>();
-        long startedAt = System.nanoTime();
+        long deadline = startedAt + SEARCH_TIMEOUT.toNanos();
         try {
             for (int page = 1; page <= MAX_PAGES; page++) {
-                if (System.nanoTime() - startedAt > Duration.ofSeconds(4).toNanos()) return List.of();
+                long remainingNanos = deadline - nanoTime.getAsLong();
+                if (remainingNanos <= 0) return List.of();
+                var requestFactory = new JdkClientHttpRequestFactory(httpClient);
+                requestFactory.setReadTimeout(Duration.ofNanos(Math.min(remainingNanos, PAGE_TIMEOUT.toNanos())));
+                var pageClient = client.mutate().requestFactory(requestFactory).build();
                 int requestedPage = page;
-                byte[] xml = client.get().uri(uri -> uri
+                byte[] xml = pageClient.get().uri(uri -> uri
                                 .path("/B552657/ErmctInsttInfoInqireService/getParmacyListInfoInqire")
                                 .queryParam("serviceKey", "{serviceKey}")
                                 .queryParam("Q0", "{province}")
@@ -68,7 +79,7 @@ class NemcPharmacyClient {
                                 .queryParam("numOfRows", PAGE_SIZE)
                                 .build(serviceKey, region.getProvinceName(), district))
                         .retrieve().body(byte[].class);
-                if (xml == null) return List.of();
+                if (xml == null || deadline - nanoTime.getAsLong() <= 0) return List.of();
                 Element root = parse(xml);
                 if (!"00".equals(text(root, "resultCode"))) return List.of();
 
@@ -80,6 +91,8 @@ class NemcPharmacyClient {
                 }
                 int total = Integer.parseInt(text(root, "totalCount"));
                 int pageSize = Integer.parseInt(text(root, "numOfRows"));
+                long completedAt = nanoTime.getAsLong();
+                if (deadline - completedAt <= 0) return List.of();
                 if ((long) page * pageSize >= total) return List.copyOf(entries);
                 if (items.getLength() == 0) return List.of();
             }

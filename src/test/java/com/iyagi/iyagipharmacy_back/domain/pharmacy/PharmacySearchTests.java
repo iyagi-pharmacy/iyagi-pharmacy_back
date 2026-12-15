@@ -11,12 +11,14 @@ import com.iyagi.iyagipharmacy_back.global.exception.BusinessException;
 import com.iyagi.iyagipharmacy_back.global.exception.ErrorCode;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.time.LocalDate;
 import java.time.ZonedDateTime;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -200,6 +202,30 @@ class PharmacySearchTests {
         assertThat(nemc.search(new Region("11560", "영등포구", "11", "서울특별시"))).isEmpty();
         assertThat(output.getAll()).contains("NEMC_PHARMACY_SERVICE_KEY", "비활성화합니다")
                 .doesNotContain("test%2Bkey%", "test+key", "IllegalArgumentException");
+    }
+
+    @Test
+    void discardsHoursWhenProcessingTheLastPageExhaustsTheDeadline() {
+        var clock = new AtomicLong();
+        var calls = new AtomicInteger();
+        var nemc = new NemcPharmacyClient(RestClient.builder().requestInterceptor((request, bytes, execution) -> {
+            calls.incrementAndGet();
+            clock.set(Duration.ofSeconds(3).toNanos());
+            var response = new MockClientHttpResponse(("""
+                    <response><header><resultCode>00</resultCode></header><body>
+                    <numOfRows>100</numOfRows><totalCount>1</totalCount><items>%s</items>
+                    </body></response>
+                    """).formatted(item("일반약국", "공공로 1", "02-111-1111"))
+                    .getBytes(StandardCharsets.UTF_8), HttpStatus.OK);
+            response.getHeaders().setContentType(MediaType.APPLICATION_XML);
+            return response;
+        }), "test");
+
+        var result = nemc.search(new Region("11560", "영등포구", "11", "서울특별시"),
+                () -> clock.get() == 0 ? 0 : clock.getAndAdd(Duration.ofSeconds(1).toNanos()));
+
+        assertThat(calls).hasValue(1);
+        assertThat(result).isEmpty();
     }
 
     @Test
