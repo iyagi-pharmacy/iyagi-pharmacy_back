@@ -316,6 +316,31 @@ class PharmacySearchTests {
     }
 
     @Test
+    void partnerDetailReadsCurrentApprovalAndPrefersRegisteredHours() {
+        createDetailPharmacies();
+        jdbc.getJdbcTemplate().update("""
+                INSERT INTO pharmacies VALUES (42, '8001', '제휴약국', '서울 영등포구 공공로 1', NULL,
+                    NULL, NULL, 'APPROVED', ?)
+                """, """
+                {"1":{"opensAt":"09:00","closesAt":"00:00"}}
+                """);
+        var service = service(HttpStatus.OK, "");
+        var approved = service.partnerDetail(42);
+        assertThat(approved.pharmacyId()).isEqualTo(42L);
+        assertThat(approved.partnershipApproved()).isTrue();
+        assertThat(approved.openingHours()).containsEntry(1, new PharmacyHours.Hours("09:00", "24:00"));
+        assertThat(approved.latitude()).isNull();
+        assertThat(approved.phone()).isNull();
+
+        jdbc.getJdbcTemplate().update("UPDATE pharmacies SET partnership_status = 'REJECTED' WHERE id = 42");
+        var revoked = service.partnerDetail(42);
+        assertThat(revoked.name()).isEqualTo("제휴약국");
+        assertThat(revoked.pharmacyId()).isNull();
+        assertThat(revoked.partnershipApproved()).isFalse();
+        assertThat(revoked.openingHours()).isNull();
+    }
+
+    @Test
     void returnsNotFoundForMissingPharmacyAndRejectsUnknownRegion() {
         createDetailPharmacies();
         var service = service(HttpStatus.OK, """
@@ -327,6 +352,9 @@ class PharmacySearchTests {
         assertThatThrownBy(() -> service.kakaoDetail("8001", "99999"))
                 .isInstanceOfSatisfying(BusinessException.class, error ->
                         assertThat(error.getErrorCode()).isEqualTo(ErrorCode.INVALID_REGION_CODE));
+        assertThatThrownBy(() -> service.partnerDetail(42))
+                .isInstanceOfSatisfying(BusinessException.class, error ->
+                        assertThat(error.getErrorCode()).isEqualTo(ErrorCode.PHARMACY_NOT_FOUND));
     }
 
     private void createDetailPharmacies() {

@@ -10,6 +10,7 @@ import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.util.Arrays;
+import java.util.Comparator;
 import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.HashMap;
@@ -105,6 +106,28 @@ public class PharmacySearchService {
         throw new BusinessException(ErrorCode.PHARMACY_NOT_FOUND);
     }
 
+    public PharmacyDetail partnerDetail(long pharmacyId) {
+        if (pharmacyId <= 0) throw new BusinessException(ErrorCode.INVALID_INPUT);
+        return jdbc.query("""
+                SELECT external_code, name, address, phone, latitude, longitude, partnership_status, opening_hours
+                FROM pharmacies
+                WHERE id = :id
+                """, Map.of("id", pharmacyId), (rows, rowNumber) -> new StoredPharmacy(
+                new Place(rows.getString("external_code"), rows.getString("name"),
+                        rows.getObject("latitude", Double.class), rows.getObject("longitude", Double.class),
+                        rows.getString("address"), "", emptyIfNull(rows.getString("phone"))),
+                "APPROVED".equals(rows.getString("partnership_status")), rows.getString("opening_hours")))
+                .stream().findFirst().map(stored -> {
+                    Place place = stored.place();
+                    PharmacyHours hours = stored.approved() ? readPartnerHours(stored.openingHours()) : null;
+                    if (hours == null) {
+                        hours = regionForAddress(place.address())
+                                .map(region -> matchingHours(place, nemc.search(region))).orElse(null);
+                    }
+                    return detail(place, stored.approved() ? pharmacyId : null, hours);
+                }).orElseThrow(() -> new BusinessException(ErrorCode.PHARMACY_NOT_FOUND));
+    }
+
     private Region requireRegion(String code) {
         if (!code.matches("[0-9]{5}")) throw new BusinessException(ErrorCode.INVALID_REGION_CODE);
         return regions.findById(code).orElseThrow(() -> new BusinessException(ErrorCode.INVALID_REGION_CODE));
@@ -115,6 +138,29 @@ public class PharmacySearchService {
                 ? region.getName() : region.getProvinceName() + " " + region.getName();
     }
 
+    private java.util.Optional<Region> regionForAddress(String address) {
+        String[] parts = address.strip().split("\\s+", 2);
+        return regions.findAllByOrderByCodeAsc().stream()
+                .filter(region -> provinceKey(region.getProvinceName()).equals(provinceKey(parts[0])))
+                .filter(region -> region.getName().equals(region.getProvinceName())
+                        || parts.length == 2 && (parts[1].equals(region.getName())
+                        || parts[1].startsWith(region.getName() + " ")))
+                .max(Comparator.comparingInt(region -> region.getName().length()));
+    }
+
+    private String provinceKey(String name) {
+        String shortName = name.replaceFirst("(특별자치시|특별자치도|특별시|광역시|도)$", "");
+        return switch (shortName) {
+            case "충청북" -> "충북";
+            case "충청남" -> "충남";
+            case "전라북" -> "전북";
+            case "전라남" -> "전남";
+            case "경상북" -> "경북";
+            case "경상남" -> "경남";
+            default -> shortName;
+        };
+    }
+
     private PharmacyDetail detail(Place place, Long pharmacyId, PharmacyHours hours) {
         ZonedDateTime now = ZonedDateTime.now(ZoneId.of("Asia/Seoul"));
         String address = place.roadAddress().isBlank() ? place.address() : place.roadAddress();
@@ -123,6 +169,10 @@ public class PharmacySearchService {
                 pharmacyId != null, hours == null ? null : hours.days(),
                 hours == null ? null : hours.forDate(now.toLocalDate(), holidays),
                 hours == null ? PharmacyHours.Status.UNKNOWN : hours.statusAt(now, holidays));
+    }
+
+    private String emptyIfNull(String value) {
+        return value == null ? "" : value;
     }
 
     private JsonNode searchKakao(String regionName, String page) {
@@ -197,6 +247,8 @@ public class PharmacySearchService {
     }
 
     private record ApprovedPharmacy(long id, PharmacyHours hours) { }
+
+    private record StoredPharmacy(Place place, boolean approved, String openingHours) { }
 
     private record Place(String id, String name, Double latitude, Double longitude,
                          String address, String roadAddress, String phone) {

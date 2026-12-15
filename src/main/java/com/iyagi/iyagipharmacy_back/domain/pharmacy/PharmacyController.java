@@ -26,4 +26,9 @@ public class PharmacyController {
             @PathVariable String externalId, @RequestParam(defaultValue = "") String regionCode) {
         return ApiResponse.success(search.kakaoDetail(externalId, regionCode));
     }
+
+    @GetMapping("/api/pharmacies/{pharmacyId}")
+    public ApiResponse<PharmacySearchService.PharmacyDetail> partnerDetail(@PathVariable long pharmacyId) {
+        return ApiResponse.success(search.partnerDetail(pharmacyId));
+    }
 }
