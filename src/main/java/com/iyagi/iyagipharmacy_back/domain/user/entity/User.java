@@ -96,6 +96,7 @@ public class User {
     public String getLoginId() { return loginId; }
     public String getPasswordHash() { return passwordHash; }
     public String getNickname() { return nickname; }
+    public String getRegionCode() { return regionCode; }
     public Role getRole() { return role; }
 
     /** 가입 화면에서 선택할 수 있는 성별 코드다. */

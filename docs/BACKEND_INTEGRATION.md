@@ -149,7 +149,7 @@ POST   /api/users/me/consents
 
 ### 기본 로그인과 세션
 
-- `POST /api/auth/login`: `{ "loginId": "user01", "password": "...", "autoLogin": false }`. 성공 응답은 기존 `ApiResponse` 형식의 `data: { id, loginId, nickname, role, pharmacyId }`이며, `IYAGI_SESSION` HttpOnly 쿠키를 설정한다. 토큰은 본문에 포함하지 않는다.
+- `POST /api/auth/login`: `{ "loginId": "user01", "password": "...", "autoLogin": false }`. 성공 응답은 기존 `ApiResponse` 형식의 `data: { id, loginId, nickname, role, pharmacyId, regionCode }`이며, `IYAGI_SESSION` HttpOnly 쿠키를 설정한다. 토큰은 본문에 포함하지 않는다.
 - `autoLogin: false`는 8시간, `true`는 14일의 **고정 만료** 세션이다. 서버는 `user_sessions.token_hash`의 `VARBINARY` 형식에 맞춰 SHA-256 해시 32바이트와 사용자 ID, 만료 시각, 철회 시각을 저장한다. `autoLogin`은 필수 불리언이다.
 - `GET /api/auth/me`: 같은 사용자 정보를 반환한다. 쿠키 없음은 `401 / UNAUTHENTICATED`, 만료 또는 철회는 `401 / SESSION_EXPIRED`다. DB에 없는 토큰도 `UNAUTHENTICATED`다.
 - `POST /api/auth/logout`: 가능한 서버 세션을 철회하고 쿠키를 즉시 만료한다. 이미 로그아웃했거나 쿠키가 없어도 `200`과 `{ "success": true, "data": null, "code": null, "message": null }`을 반환한다.
@@ -186,12 +186,53 @@ POST   /api/users/me/consents
 
 ### 약국
 
+약국 검색 화면과 제휴 관리용 API 초안은 다음과 같다. 메인 지도용 구현 계약은 아래에 따로 적었다.
+
 ```text
 GET    /api/pharmacies?query=&openNow=&pickupAvailable=&lat=&lng=&page=
 GET    /api/pharmacies/{pharmacyId}
 POST   /api/pharmacy-partnerships
 GET    /api/pharmacy-partnerships/me
 ```
+
+메인 지도에서 가입 지역의 약국을 찾을 때는 세션 쿠키와 함께
+`GET /api/pharmacies?regionCode=11560&page=1`을 호출한다. `page` 기본값은 1이며 요청 범위는 1~3이다.
+검색은 시·도 및 시·군·구 이름과 약국 분류를 사용한 [카카오 로컬 키워드 검색](https://developers.kakao.com/docs/ko/local/dev-guide)이라, 카카오가 반환하는 지역별 검색 후보를 제공한다.
+
+```json
+{
+  "success": true,
+  "data": {
+    "regionCode": "11560",
+    "regionName": "서울특별시 영등포구",
+    "page": 1,
+    "isEnd": true,
+    "pharmacies": [
+      {
+        "externalId": "12345",
+        "pharmacyId": 42,
+        "name": "예시약국",
+        "latitude": 37.526,
+        "longitude": 126.896,
+        "partnershipApproved": true,
+        "todayOpeningHours": { "opensAt": "08:30", "closesAt": "19:00" },
+        "openingStatus": "OPEN"
+      }
+    ]
+  },
+  "code": null,
+  "message": null
+}
+```
+
+- 외부 검색 결과가 비어 있으면 `data.pharmacies`는 빈 배열이다. 제휴 승인된 DB 약국과 매칭된 경우에만 그 약국의 내부 `pharmacyId`를 반환한다. 나머지는 `pharmacyId: null`과 `partnershipApproved: false`를 반환한다.
+- 서버 환경변수 `KAKAO_REST_API_KEY`에 카카오 REST API 키를 설정한다. 키 미설정 또는 외부 조회 실패는 `503 / PHARMACY_SEARCH_UNAVAILABLE`, 유효하지 않은 지역 코드는 `400 / AUTH_011`이다.
+- 제휴 조회는 `pharmacies.external_code`에 저장된 카카오 장소 ID와 `pharmacies.partnership_status = 'APPROVED'`를 기준으로 한다. 기존 외부 코드는 카카오 장소 ID일 때 이 검색 결과와 연동할 수 있다.
+
+- `NEMC_PHARMACY_SERVICE_KEY`를 설정하면 국립중앙의료원 약국 목록에서 같은 지역의 운영시간을 조회한다. 이름과 주소 또는 전화번호가 일치하는 후보가 한 건일 때만 붙인다. 공공 API가 실패하거나 일정이 누락된 마커도 그대로 반환한다. 4초 이내에 전체 페이지를 받은 지역 목록은 지역 코드별로 5분간 서버 메모리에 보관해 카카오 검색의 다음 페이지에서 재사용한다.
+- `todayOpeningHours`는 한국 시간 기준 당일 일정이며 `null`일 수 있다. 시간은 `HH:mm` 문자열이고 자정 마감은 `24:00`이다. `openingStatus`는 등록된 일정 기준 `OPEN`, `CLOSED`, `UNKNOWN` 중 하나다. 전날 밤부터 이어지는 영업 구간도 포함한다.
+- 승인 제휴 약국의 `opening_hours` JSON은 `{"1":{"opensAt":"09:00","closesAt":"18:00"}}` 형식으로 읽는다. 키 `1~7`은 월~일요일, `8`은 공휴일이다. 읽을 수 있는 등록 일정이 없으면 공공데이터를 사용한다.
+- `PHARMACY_HOLIDAY_DATES`에 공휴일 날짜를 ISO 형식으로 쉼표로 구분해 설정한다. 설정된 날짜에는 공휴일 운영시간을 사용하며, 해당 시간이 비어 있으면 상태는 `UNKNOWN`이다. 자동 공휴일 조회는 연결되어 있지 않다.
 
 ### 소비자 예약·결제
 

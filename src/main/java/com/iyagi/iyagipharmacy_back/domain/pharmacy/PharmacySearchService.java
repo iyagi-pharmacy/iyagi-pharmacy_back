@@ -1,0 +1,185 @@
+package com.iyagi.iyagipharmacy_back.domain.pharmacy;
+
+import com.iyagi.iyagipharmacy_back.domain.region.entity.Region;
+import com.iyagi.iyagipharmacy_back.domain.region.repository.RegionRepository;
+import com.iyagi.iyagipharmacy_back.global.exception.BusinessException;
+import com.iyagi.iyagipharmacy_back.global.exception.ErrorCode;
+import java.net.http.HttpClient;
+import java.time.Duration;
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.time.ZonedDateTime;
+import java.util.Arrays;
+import java.util.Set;
+import java.util.stream.Collectors;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.client.JdkClientHttpRequestFactory;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.web.client.RestClient;
+import org.springframework.web.client.RestClientException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.core.JacksonException;
+
+@Service
+public class PharmacySearchService {
+    private final RegionRepository regions;
+    private final NamedParameterJdbcTemplate jdbc;
+    private final RestClient kakao;
+    private final boolean searchConfigured;
+    private final NemcPharmacyClient nemc;
+    private final Set<LocalDate> holidays;
+    private final JsonMapper json = JsonMapper.shared();
+
+    public PharmacySearchService(RegionRepository regions, NamedParameterJdbcTemplate jdbc,
+                                 RestClient.Builder builder, NemcPharmacyClient nemc,
+                                 @Value("${app.pharmacy.kakao-rest-api-key:}") String apiKey,
+                                 @Value("${app.pharmacy.holiday-dates:}") String holidayDates) {
+        this.regions = regions;
+        this.jdbc = jdbc;
+        this.nemc = nemc;
+        this.holidays = Arrays.stream(holidayDates.split(",")).map(String::strip).filter(date -> !date.isEmpty())
+                .map(LocalDate::parse).collect(Collectors.toUnmodifiableSet());
+        this.searchConfigured = !apiKey.isBlank();
+        var requestFactory = new JdkClientHttpRequestFactory(
+                HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build());
+        requestFactory.setReadTimeout(Duration.ofSeconds(4));
+        this.kakao = builder.baseUrl("https://dapi.kakao.com").requestFactory(requestFactory)
+                .defaultHeader(HttpHeaders.AUTHORIZATION, "KakaoAK " + apiKey.strip())
+                .build();
+    }
+
+    public SearchPage search(String regionCode, String page) {
+        if (!regionCode.matches("[0-9]{5}")) {
+            throw new BusinessException(ErrorCode.INVALID_REGION_CODE);
+        }
+        if (!page.matches("[1-3]")) {
+            throw new BusinessException(ErrorCode.INVALID_INPUT);
+        }
+
+        Region region = regions.findById(regionCode)
+                .orElseThrow(() -> new BusinessException(ErrorCode.INVALID_REGION_CODE));
+        String regionName = region.getProvinceName().equals(region.getName())
+                ? region.getName() : region.getProvinceName() + " " + region.getName();
+
+        JsonNode results = searchKakao(regionName, page);
+        JsonNode documents = results.path("documents");
+        List<Place> places = documents.valueStream().map(Place::from).toList();
+        Map<String, ApprovedPharmacy> approved = approvedPharmacies(places);
+        List<NemcPharmacyClient.Entry> publicEntries = places.isEmpty() ? List.of() : nemc.search(region);
+        ZonedDateTime now = ZonedDateTime.now(ZoneId.of("Asia/Seoul"));
+        List<PharmacyMarker> pharmacies = places.stream().map(place -> {
+            ApprovedPharmacy partner = approved.get(place.id());
+            Long pharmacyId = partner == null ? null : partner.id();
+            PharmacyHours hours = partner == null ? null : partner.hours();
+            if (hours == null) hours = matchingHours(place, publicEntries);
+            return new PharmacyMarker(place.id(), pharmacyId, place.name(), place.latitude(), place.longitude(),
+                    partner != null, hours == null ? null : hours.forDate(now.toLocalDate(), holidays),
+                    hours == null ? PharmacyHours.Status.UNKNOWN : hours.statusAt(now, holidays));
+        }).toList();
+
+        return new SearchPage(regionCode, regionName, Integer.parseInt(page),
+                results.path("meta").path("is_end").asBoolean(), pharmacies);
+    }
+
+    private JsonNode searchKakao(String regionName, String page) {
+        if (!searchConfigured) {
+            throw new BusinessException(ErrorCode.PHARMACY_SEARCH_UNAVAILABLE);
+        }
+        try {
+            JsonNode result = kakao.get()
+                    .uri(uri -> uri.path("/v2/local/search/keyword.json")
+                            .queryParam("query", "{query}")
+                            .queryParam("category_group_code", "PM9")
+                            .queryParam("size", 15)
+                            .queryParam("page", page)
+                            .build(regionName + " 약국"))
+                    .retrieve().body(JsonNode.class);
+
+            if (result == null || !result.path("documents").isArray()
+                    || !result.path("meta").path("is_end").isBoolean()) {
+                throw new BusinessException(ErrorCode.PHARMACY_SEARCH_UNAVAILABLE);
+            }
+            return result;
+        } catch (RestClientException exception) {
+            throw new BusinessException(ErrorCode.PHARMACY_SEARCH_UNAVAILABLE);
+        }
+    }
+
+    private Map<String, ApprovedPharmacy> approvedPharmacies(List<Place> places) {
+        if (places.isEmpty()) {
+            return Map.of();
+        }
+
+        Map<String, ApprovedPharmacy> approved = new HashMap<>();
+        jdbc.query("""
+                SELECT id, external_code, opening_hours
+                FROM pharmacies
+                WHERE partnership_status = 'APPROVED' AND external_code IN (:placeIds)
+                """, Map.of("placeIds", places.stream().map(Place::id).toList()), rows -> {
+            approved.put(rows.getString("external_code"),
+                    new ApprovedPharmacy(rows.getLong("id"), readPartnerHours(rows.getString("opening_hours"))));
+        });
+        return approved;
+    }
+
+    private PharmacyHours readPartnerHours(String storedHours) {
+        if (storedHours == null) return null;
+        try {
+            var hours = PharmacyHours.fromDatabase(json.readTree(storedHours));
+            return hours.days().isEmpty() ? null : hours;
+        } catch (JacksonException exception) {
+            return null;
+        }
+    }
+
+    private PharmacyHours matchingHours(Place place, List<NemcPharmacyClient.Entry> entries) {
+        String name = normalize(place.name());
+        String streetAddress = normalize(place.roadAddress());
+        String lotAddress = normalize(place.address());
+        String phone = place.phone().replaceAll("[^0-9]", "");
+        var matches = entries.stream()
+                .filter(entry -> name.equals(normalize(entry.name())))
+                .filter(entry -> {
+                    String address = normalize(entry.address());
+                    return !address.isEmpty() && (address.equals(streetAddress) || address.equals(lotAddress))
+                            || !phone.isEmpty() && phone.equals(entry.phone().replaceAll("[^0-9]", ""));
+                })
+                .limit(2).toList();
+        return matches.size() == 1 ? matches.getFirst().hours() : null;
+    }
+
+    private String normalize(String value) {
+        return value.replaceAll("\\s+", "").toLowerCase(java.util.Locale.ROOT);
+    }
+
+    private record ApprovedPharmacy(long id, PharmacyHours hours) { }
+
+    private record Place(String id, String name, double latitude, double longitude,
+                         String address, String roadAddress, String phone) {
+        static Place from(JsonNode document) {
+            String id = document.path("id").asText("");
+            String name = document.path("place_name").asText("");
+            double latitude = document.path("y").asDouble(Double.NaN);
+            double longitude = document.path("x").asDouble(Double.NaN);
+            if (id.isBlank() || name.isBlank() || !Double.isFinite(latitude) || Math.abs(latitude) > 90
+                    || !Double.isFinite(longitude) || Math.abs(longitude) > 180) {
+                throw new BusinessException(ErrorCode.PHARMACY_SEARCH_UNAVAILABLE);
+            }
+            return new Place(id, name, latitude, longitude, document.path("address_name").asText(""),
+                    document.path("road_address_name").asText(""), document.path("phone").asText(""));
+        }
+    }
+
+    public record SearchPage(String regionCode, String regionName, int page, boolean isEnd,
+                             List<PharmacyMarker> pharmacies) { }
+
+    public record PharmacyMarker(String externalId, Long pharmacyId, String name, double latitude,
+                                 double longitude, boolean partnershipApproved, PharmacyHours.Hours todayOpeningHours,
+                                 PharmacyHours.Status openingStatus) { }
+}

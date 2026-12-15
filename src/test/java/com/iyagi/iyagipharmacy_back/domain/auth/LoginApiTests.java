@@ -62,6 +62,7 @@ class LoginApiTests {
                                 "autoLogin", false))))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.role").value("CONSUMER"))
+                .andExpect(jsonPath("$.data.regionCode").value("11560"))
                 .andReturn().getResponse();
         Cookie cookie = login.getCookie("IYAGI_SESSION");
         assertThat(cookie).isNotNull();
@@ -72,7 +73,8 @@ class LoginApiTests {
         entityManager.clear();
         mvc.perform(get("/api/auth/me").cookie(cookie))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.loginId").value(loginId));
+                .andExpect(jsonPath("$.data.loginId").value(loginId))
+                .andExpect(jsonPath("$.data.regionCode").value("11560"));
         mvc.perform(get("/api/staff/reservations").cookie(cookie))
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.code").value("FORBIDDEN"));
