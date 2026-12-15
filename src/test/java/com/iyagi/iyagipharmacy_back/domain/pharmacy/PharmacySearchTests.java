@@ -138,17 +138,23 @@ class PharmacySearchTests {
 
         var service = service(HttpStatus.OK, """
                 {"meta":{"is_end":true},"documents":[
-                  {"id":"8001","place_name":"같은이름약국","phone":"021111111","x":"126.896","y":"37.526"},
+                  {"id":"8001","place_name":"같은이름약국","road_address_name":"공공로 99","phone":"021111111","x":"126.896","y":"37.526"},
                   {"id":"8002","place_name":"제휴약국","phone":"02-111-2222","x":"126.896","y":"37.526"},
-                  {"id":"8003","place_name":"같은이름약국","phone":"02-111-3333","x":"126.896","y":"37.526"}
+                  {"id":"8003","place_name":"같은이름약국","phone":"02-111-3333","x":"126.896","y":"37.526"},
+                  {"id":"8004","place_name":"같은이름약국","phone":"021111111","x":"126.896","y":"37.526"}
                 ]}
                 """, nemc);
         var result = service.search("11560", "1");
         assertThat(calls).hasValue(2);
         assertThat(result.pharmacies()).extracting(PharmacySearchService.PharmacyMarker::todayOpeningHours)
-                .containsExactly(new PharmacyHours.Hours("08:30", "19:00"),
-                        new PharmacyHours.Hours("11:00", "12:00"), null);
-        assertThat(result.pharmacies().getLast().openingStatus()).isEqualTo(PharmacyHours.Status.UNKNOWN);
+                .containsExactly(null, new PharmacyHours.Hours("11:00", "12:00"), null,
+                        new PharmacyHours.Hours("08:30", "19:00"));
+        var ambiguous = result.pharmacies().getFirst();
+        assertThat(ambiguous.externalId()).isEqualTo("8001");
+        assertThat(ambiguous.latitude()).isEqualTo(37.526);
+        assertThat(ambiguous.longitude()).isEqualTo(126.896);
+        assertThat(ambiguous.openingStatus()).isEqualTo(PharmacyHours.Status.UNKNOWN);
+        assertThat(result.pharmacies().get(2).openingStatus()).isEqualTo(PharmacyHours.Status.UNKNOWN);
     }
 
     @Test
