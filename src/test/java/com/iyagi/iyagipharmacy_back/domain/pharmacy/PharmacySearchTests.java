@@ -2,6 +2,7 @@ package com.iyagi.iyagipharmacy_back.domain.pharmacy;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -14,6 +15,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.LocalDate;
 import java.time.ZonedDateTime;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -338,6 +340,38 @@ class PharmacySearchTests {
         assertThat(revoked.pharmacyId()).isNull();
         assertThat(revoked.partnershipApproved()).isFalse();
         assertThat(revoked.openingHours()).isNull();
+    }
+
+    @Test
+    void detailRoutesReturnNullForEmptyMatchedSchedulesAndPreservePartialSchedules() {
+        createDetailPharmacies();
+        jdbc.getJdbcTemplate().update("""
+                INSERT INTO pharmacies VALUES (42, '8001', '테스트약국', '서울 영등포구 공공로 1',
+                    '02-111-1111', 37.526, 126.896, 'APPROVED', NULL)
+                """);
+        var region = new Region("11560", "영등포구", "11", "서울특별시");
+        when(regions.findAllByOrderByCodeAsc()).thenReturn(List.of(region));
+        var nemc = mock(NemcPharmacyClient.class);
+        var service = service(HttpStatus.OK, """
+                {"meta":{"is_end":true},"documents":[{"id":"8001","place_name":"테스트약국",
+                  "road_address_name":"서울 영등포구 공공로 1","phone":"02-111-1111","x":"126.896","y":"37.526"}]}
+                """, nemc);
+
+        when(nemc.search(any(Region.class))).thenReturn(List.of(
+                new NemcPharmacyClient.Entry("테스트약국", "다른 주소", "021111111", new PharmacyHours(Map.of()))));
+        assertThat(List.of(service.kakaoDetail("8001", "11560"), service.partnerDetail(42)))
+                .allSatisfy(detail -> {
+                    assertThat(detail.phone()).isEqualTo("02-111-1111");
+                    assertThat(detail.openingHours()).isNull();
+                    assertThat(detail.todayOpeningHours()).isNull();
+                    assertThat(detail.openingStatus()).isEqualTo(PharmacyHours.Status.UNKNOWN);
+                });
+
+        var mondayOnly = Map.of(1, new PharmacyHours.Hours("09:00", "18:00"));
+        when(nemc.search(any(Region.class))).thenReturn(List.of(
+                new NemcPharmacyClient.Entry("테스트약국", "다른 주소", "021111111", new PharmacyHours(mondayOnly))));
+        assertThat(service.kakaoDetail("8001", "11560").openingHours()).isEqualTo(mondayOnly);
+        assertThat(service.partnerDetail(42).openingHours()).isEqualTo(mondayOnly);
     }
 
     @Test

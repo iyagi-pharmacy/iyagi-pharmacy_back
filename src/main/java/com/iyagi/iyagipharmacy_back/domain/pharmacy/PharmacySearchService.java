@@ -239,7 +239,9 @@ public class PharmacySearchService {
                             || !phone.isEmpty() && phone.equals(entry.phone().replaceAll("[^0-9]", ""));
                 })
                 .limit(2).toList();
-        return matches.size() == 1 ? matches.getFirst().hours() : null;
+        if (matches.size() != 1) return null;
+        PharmacyHours hours = matches.getFirst().hours();
+        return hours.days().isEmpty() ? null : hours;
     }
 
     private String normalize(String value) {
