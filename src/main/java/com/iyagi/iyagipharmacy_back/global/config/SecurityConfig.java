@@ -55,7 +55,8 @@ public class SecurityConfig {
                 .cors(cors -> cors.configurationSource(corsConfigurationSource))
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers(HttpMethod.GET, "/api/v1/auth/oauth/kakao/start",
-                                "/api/v1/auth/oauth/kakao/callback").permitAll()
+                                "/api/v1/auth/oauth/kakao/callback", "/api/v1/auth/oauth/naver/start",
+                                "/api/v1/auth/oauth/naver/callback").permitAll()
                         .requestMatchers(signup, nicknameAvailability, loginIdAvailability, sendEmailCode,
                                 confirmEmailCode, provinces, districts, login, me, logout, csrfToken)
                         .permitAll()

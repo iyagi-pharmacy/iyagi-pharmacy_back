@@ -30,7 +30,7 @@ class KakaoOAuthTests {
     private final KakaoOAuthClient client = new KakaoOAuthClient("app", "https://app.test/callback", "secret", builder.build());
     private final SocialAccountRepository accounts = mock(SocialAccountRepository.class);
     private final LoginSessionService sessions = mock(LoginSessionService.class);
-    private final OAuthController controller = new OAuthController(client, accounts, sessions, new SessionCookie(false, "Lax"));
+    private final OAuthController controller = new OAuthController(client, mock(NaverOAuthClient.class), accounts, sessions, new SessionCookie(false, "Lax"));
     private final MockHttpSession session = new MockHttpSession();
 
     @ParameterizedTest

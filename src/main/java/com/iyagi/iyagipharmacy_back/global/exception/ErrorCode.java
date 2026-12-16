@@ -21,6 +21,7 @@ public enum ErrorCode {
     INVALID_EMAIL_VERIFICATION_TOKEN(HttpStatus.BAD_REQUEST, "AUTH_009", "이메일 인증을 다시 진행해 주세요."),
     EMAIL_DELIVERY_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, "AUTH_010", "인증 메일을 보낼 수 없습니다. 잠시 후 다시 시도해 주세요."),
     INVALID_REGION_CODE(HttpStatus.BAD_REQUEST, "AUTH_011", "유효한 시·군·구를 선택해 주세요."),
+    NAVER_LOGIN_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, "NAVER_LOGIN_UNAVAILABLE", "네이버 로그인을 완료할 수 없습니다."),
     KAKAO_LOGIN_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, "KAKAO_LOGIN_UNAVAILABLE", "카카오 로그인을 완료할 수 없습니다."),
     SOCIAL_ACCOUNT_ALREADY_LINKED(HttpStatus.CONFLICT, "SOCIAL_ACCOUNT_ALREADY_LINKED", "이미 연결된 소셜 계정입니다."),
     INVALID_CREDENTIALS(HttpStatus.UNAUTHORIZED, "INVALID_CREDENTIALS", "아이디 또는 비밀번호를 확인해주세요."),

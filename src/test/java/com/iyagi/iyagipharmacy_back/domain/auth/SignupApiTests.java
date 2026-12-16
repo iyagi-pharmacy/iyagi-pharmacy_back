@@ -3,6 +3,7 @@ package com.iyagi.iyagipharmacy_back.domain.auth;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.redirectedUrl;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.when;
+import com.iyagi.iyagipharmacy_back.domain.auth.service.NaverOAuthClient;
 import java.net.URI;
 import java.util.concurrent.ThreadLocalRandom;
 import org.springframework.mock.web.MockHttpSession;
@@ -509,8 +510,12 @@ class SignupApiTests {
     @MockitoBean
     private KakaoOAuthClient kakao;
 
-    @Test
-    void newKakaoMemberSignsUpThenLogsInWithSameAccount() throws Exception {
+    @MockitoBean
+    private NaverOAuthClient naver;
+
+    @ParameterizedTest
+    @ValueSource(strings = {"kakao", "naver"})
+    void newSocialMemberSignsUpThenLogsInWithSameAccount(String provider) throws Exception {
         if (System.getenv("SIGNUP_TEST_DB_URL") == null) {
             jdbc.execute("""
                     CREATE TABLE IF NOT EXISTS user_social_accounts (
@@ -521,10 +526,13 @@ class SignupApiTests {
         }
         long subject = ThreadLocalRandom.current().nextLong(1, Long.MAX_VALUE);
         when(kakao.fetchKakaoUserId("test-code")).thenReturn(subject);
+        when(naver.fetchSubject(eq("test-code"), anyString())).thenReturn("naver-" + subject);
+        when(naver.authorizationUri(anyString()))
+                .thenAnswer(call -> URI.create("https://example.test/authorize?state=" + call.getArgument(0)));
         when(kakao.authorizationUri(anyString()))
                 .thenAnswer(call -> URI.create("https://example.test/authorize?state=" + call.getArgument(0)));
         var browser = new MockHttpSession();
-        kakaoCallback(browser).andExpect(status().isFound())
+        socialCallback(browser, provider).andExpect(status().isFound())
                 .andExpect(redirectedUrl("/signup"));
 
         mvc.perform(post(SIGNUP_URL).session(browser).contentType(MediaType.APPLICATION_JSON)
@@ -532,7 +540,7 @@ class SignupApiTests {
                 .andExpect(status().isCreated());
         assertThat(browser.getAttribute("signup.pending.socialIdentity")).isNull();
 
-        var login = kakaoCallback(browser).andExpect(status().isFound())
+        var login = socialCallback(browser, provider).andExpect(status().isFound())
                 .andExpect(redirectedUrl("/"))
                 .andReturn().getResponse();
         var cookie = login.getCookie("IYAGI_SESSION");
@@ -541,12 +549,12 @@ class SignupApiTests {
                 .andExpect(jsonPath("$.data.loginId").value(loginId));
     }
 
-    private ResultActions kakaoCallback(MockHttpSession browser) throws Exception {
-        String location = mvc.perform(get("/api/v1/auth/oauth/kakao/start").session(browser))
+    private ResultActions socialCallback(MockHttpSession browser, String provider) throws Exception {
+        String location = mvc.perform(get("/api/v1/auth/oauth/" + provider + "/start").session(browser))
                 .andExpect(status().isFound()).andReturn().getResponse().getRedirectedUrl();
         String state = UriComponentsBuilder.fromUriString(location)
                 .build().getQueryParams().getFirst("state");
-        return mvc.perform(get("/api/v1/auth/oauth/kakao/callback").session(browser)
+        return mvc.perform(get("/api/v1/auth/oauth/" + provider + "/callback").session(browser)
                 .param("state", state).param("code", "test-code"));
     }
 

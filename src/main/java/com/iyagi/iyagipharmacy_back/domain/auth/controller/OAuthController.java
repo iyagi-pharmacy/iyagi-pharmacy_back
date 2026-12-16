@@ -7,6 +7,7 @@ import com.iyagi.iyagipharmacy_back.domain.user.repository.SocialAccountReposito
 import com.iyagi.iyagipharmacy_back.domain.auth.service.LoginSessionService;
 import org.springframework.http.HttpHeaders;
 import com.iyagi.iyagipharmacy_back.domain.auth.dto.SocialIdentity;
+import com.iyagi.iyagipharmacy_back.domain.auth.service.NaverOAuthClient;
 import jakarta.servlet.http.HttpSession;
 import java.net.URI;
 import java.util.Optional;
@@ -18,24 +19,26 @@ import org.springframework.util.StringUtils;
 import org.springframework.web.bind.annotation.*;
 
 @RestController
-@RequestMapping("/api/v1/auth/oauth/{provider:kakao}")
+@RequestMapping("/api/v1/auth/oauth/{provider:kakao|naver}")
 public class OAuthController {
     private static final String STATE_KEY = "social.oauth.state";
     static final String PENDING_KAKAO_ID = "signup.pending.kakaoUserId";
     private static final URI SIGNUP_LOCATION = URI.create("/signup");
     static final String PENDING_SOCIAL = "signup.pending.socialIdentity";
+    private final NaverOAuthClient naver;
     private final KakaoOAuthClient kakao;
     private final SocialAccountRepository socialAccounts;
 
     private final LoginSessionService sessions;
     private final SessionCookie cookie;
 
-    public OAuthController(KakaoOAuthClient kakao, SocialAccountRepository socialAccounts,
+    public OAuthController(KakaoOAuthClient kakao, NaverOAuthClient naver, SocialAccountRepository socialAccounts,
                            LoginSessionService sessions, SessionCookie cookie) {
         this.sessions = sessions;
         this.cookie = cookie;
         this.socialAccounts = socialAccounts;
         this.kakao = kakao;
+        this.naver = naver;
     }
 
     private record Attempt(String provider, String state, AtomicBoolean consumed) implements java.io.Serializable {}
@@ -44,6 +47,7 @@ public class OAuthController {
     public ResponseEntity<Void> start(@PathVariable String provider, HttpSession session) {
         String state = UUID.randomUUID().toString();
         var location = switch (provider) {
+            case "naver" -> naver.authorizationUri(state);
             case "kakao" -> kakao.authorizationUri(state);
             default -> throw new BusinessException(ErrorCode.INVALID_INPUT);
         };
@@ -64,6 +68,7 @@ public class OAuthController {
             throw new BusinessException(ErrorCode.INVALID_INPUT);
         }
         String subject = switch (provider) {
+            case "naver" -> naver.fetchSubject(code, state);
             case "kakao" -> Long.toString(kakao.fetchKakaoUserId(code));
             default -> throw new BusinessException(ErrorCode.INVALID_INPUT);
         };
