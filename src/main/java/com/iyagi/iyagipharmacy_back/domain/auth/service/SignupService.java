@@ -107,6 +107,7 @@ public class SignupService {
                 fullName, nickname, request.age().byteValue(), request.gender(),
                 request.phoneNumber().replace("-", ""), regionCode);
         saveUser(user);
+        // 소셜 계정 연결도 가입 트랜잭션에 포함해 연결에 실패하면 새 회원 저장까지 롤백한다.
         if (pendingSocial != null) {
             socialAccounts.link(user.getId(), pendingSocial);
         }

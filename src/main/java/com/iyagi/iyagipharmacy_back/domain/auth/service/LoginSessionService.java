@@ -44,6 +44,7 @@ public class LoginSessionService {
         return issue(user, autoLogin ? AUTO_DURATION : NORMAL_DURATION);
     }
 
+    /** 소셜 계정 연결을 확인한 회원에게 기본 로그인과 같은 기간의 이약이 세션을 발급한다. */
     @Transactional
     public IssuedSession loginLinkedMember(long userId) {
         User user = users.findById(userId).orElseThrow(() -> new BusinessException(ErrorCode.UNAUTHENTICATED));

@@ -54,6 +54,7 @@ public class GoogleOAuthClient {
                 .encode().buildAndExpand(clientId, redirectUri, state).toUri();
     }
 
+    /** 인가 코드를 토큰으로 교환한 뒤 UserInfo의 sub를 구글 계정 식별자로 사용한다. */
     public String fetchSubject(String code) {
         var form = new LinkedMultiValueMap<String, String>();
         form.add("grant_type", "authorization_code");

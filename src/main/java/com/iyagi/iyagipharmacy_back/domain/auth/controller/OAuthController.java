@@ -55,6 +55,7 @@ public class OAuthController {
             case "kakao" -> kakao.authorizationUri(state);
             default -> throw new BusinessException(ErrorCode.INVALID_INPUT);
         };
+        // 새 소셜 로그인을 시작하면 이전 계정으로 진행하던 가입 대기 정보도 비운다.
         session.removeAttribute(PENDING_SOCIAL);
         session.removeAttribute(PENDING_KAKAO_ID);
         session.setAttribute(STATE_KEY, new Attempt(provider, state, new AtomicBoolean()));
@@ -64,6 +65,7 @@ public class OAuthController {
     @GetMapping("/callback")
     public ResponseEntity<Void> callback(@PathVariable String provider, HttpSession session, @RequestParam(required = false) String state,
             @RequestParam(required = false) String code, @RequestParam(required = false) String error) {
+        // 같은 세션에서 시작한 공급자와 state가 일치해야 하며, 동시에 도착한 콜백도 하나만 처리한다.
         var attempt = (Attempt) session.getAttribute(STATE_KEY);
         if (attempt == null || !provider.equals(attempt.provider()) || !attempt.state().equals(state) || !attempt.consumed().compareAndSet(false, true)) {
             throw new BusinessException(ErrorCode.INVALID_INPUT);
@@ -78,6 +80,7 @@ public class OAuthController {
             default -> throw new BusinessException(ErrorCode.INVALID_INPUT);
         };
 
+        // 식별자는 공급자 안에서만 고유하므로 공급자와 식별자를 함께 사용해 이약이 회원을 찾는다.
         Optional<Long> linkedUserId = socialAccounts.findUserId(provider, subject);
         if (linkedUserId.isPresent()) {
             var issued = sessions.loginLinkedMember(linkedUserId.get());
@@ -86,6 +89,7 @@ public class OAuthController {
                     .build();
         }
 
+        // 연결된 회원이 없으면 인증한 계정을 세션에 보관해 회원가입 제출 시 연결한다.
         session.setAttribute(PENDING_SOCIAL, new SocialIdentity(provider, subject));
         return ResponseEntity.status(HttpStatus.FOUND).location(SIGNUP_LOCATION).build();
     }

@@ -86,6 +86,7 @@ public class SignupController {
             pending = new SocialIdentity("kakao", legacy.toString());
         }
         signupService.signup(request, image, pending);
+        // 가입에 성공한 뒤 이번 요청에서 사용한 값만 지운다. 가입 실패 시에는 같은 계정으로 재시도할 수 있다.
         if (pending != null && pending.equals(session.getAttribute(OAuthController.PENDING_SOCIAL))) {
             session.removeAttribute(OAuthController.PENDING_SOCIAL);
         }

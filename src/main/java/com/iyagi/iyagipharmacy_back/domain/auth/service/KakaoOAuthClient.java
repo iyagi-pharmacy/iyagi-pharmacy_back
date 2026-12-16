@@ -54,6 +54,7 @@ public class KakaoOAuthClient {
                 .encode().buildAndExpand(clientId, redirectUri, state).toUri();
     }
 
+    /** 인가 코드를 토큰으로 교환한 뒤 사용자 정보 응답의 숫자 id를 카카오 계정 식별자로 사용한다. */
     public long fetchKakaoUserId(String code) {
         var form = new LinkedMultiValueMap<String, String>();
         form.add("grant_type", "authorization_code");

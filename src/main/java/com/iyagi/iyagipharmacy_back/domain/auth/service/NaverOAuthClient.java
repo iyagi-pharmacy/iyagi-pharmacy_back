@@ -54,6 +54,7 @@ public class NaverOAuthClient {
                 .encode().buildAndExpand(clientId, redirectUri, state).toUri();
     }
 
+    /** 토큰 교환에도 검증된 state를 보내고, 프로필 조회에 성공하면 response.id를 반환한다. */
     public String fetchSubject(String code, String state) {
         var form = new LinkedMultiValueMap<String, String>();
         form.add("grant_type", "authorization_code");
