@@ -40,7 +40,9 @@ class KakaoOAuthTests {
         session.setAttribute("signup.pending.kakaoUserId", 999L);
         var uri = controller.start(session).getHeaders().getLocation();
         assertThat(uri.getHost()).isEqualTo("kauth.kakao.com");
-        String state = UriComponentsBuilder.fromUri(uri).build().getQueryParams().getFirst("state");
+        var params = UriComponentsBuilder.fromUri(uri).build().getQueryParams();
+        assertThat(params.getFirst("prompt")).isEqualTo("login");
+        String state = params.getFirst("state");
         assertThatThrownBy(() -> controller.callback(new MockHttpSession(), state, "abc", null))
                 .isInstanceOf(BusinessException.class);
         assertThatThrownBy(() -> controller.callback(session, "wrong", "abc", null))

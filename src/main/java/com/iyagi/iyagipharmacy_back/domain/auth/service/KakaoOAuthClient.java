@@ -49,6 +49,7 @@ public class KakaoOAuthClient {
         }
         return UriComponentsBuilder.fromUriString("https://kauth.kakao.com/oauth/authorize")
                 .queryParam("client_id", "{id}").queryParam("redirect_uri", "{redirect}")
+                .queryParam("prompt", "login")
                 .queryParam("response_type", "code").queryParam("state", "{state}")
                 .encode().buildAndExpand(clientId, redirectUri, state).toUri();
     }
