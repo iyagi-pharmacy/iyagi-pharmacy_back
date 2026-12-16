@@ -8,6 +8,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.iyagi.iyagipharmacy_back.domain.user.entity.User;
 import com.iyagi.iyagipharmacy_back.domain.user.repository.UserRepository;
+import com.iyagi.iyagipharmacy_back.domain.user.repository.SocialAccountRepository;
 import jakarta.persistence.EntityManager;
 import jakarta.servlet.http.Cookie;
 import java.sql.Timestamp;
@@ -44,6 +45,7 @@ class LoginApiTests {
 
     @Autowired MockMvc mvc;
     @Autowired UserRepository users;
+    @Autowired SocialAccountRepository socialAccounts;
     @Autowired PasswordEncoder passwords;
     @Autowired JdbcTemplate jdbc;
     @Autowired EntityManager entityManager;
@@ -102,6 +104,24 @@ class LoginApiTests {
                 .andExpect(status().isFound());
         mvc.perform(get("/api/v1/auth/oauth/kakao/callback").param("state", "unknown").param("code", "code"))
                 .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void findsMemberOnlyForMatchingSocialProviderAndSubject() {
+        jdbc.execute("""
+                CREATE TABLE IF NOT EXISTS user_social_accounts (
+                    id BIGINT AUTO_INCREMENT PRIMARY KEY, user_id BIGINT NOT NULL REFERENCES users(id),
+                    provider VARCHAR(32) NOT NULL, provider_subject VARCHAR(255) NOT NULL,
+                    UNIQUE (provider, provider_subject))
+                """);
+        long memberId = users.findByLoginId(loginId).orElseThrow().getId();
+        jdbc.update("INSERT INTO user_social_accounts (user_id, provider, provider_subject) VALUES (?, ?, ?)",
+                memberId, "google", "123");
+        assertThat(socialAccounts.findUserId("kakao", "123")).isEmpty();
+        jdbc.update("INSERT INTO user_social_accounts (user_id, provider, provider_subject) VALUES (?, ?, ?)",
+                memberId, "kakao", "123");
+        assertThat(socialAccounts.findUserId("kakao", "123")).contains(memberId);
+        assertThat(socialAccounts.findUserId("kakao", "456")).isEmpty();
     }
 
     /** 자동 로그인은 14일 쿠키를 발급하며, 지난 세션은 현재 사용자 조회에서 거절한다. */

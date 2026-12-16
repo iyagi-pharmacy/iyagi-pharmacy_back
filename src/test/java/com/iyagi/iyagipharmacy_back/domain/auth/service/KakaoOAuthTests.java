@@ -6,6 +6,13 @@ import static org.springframework.test.web.client.response.MockRestResponseCreat
 
 import com.iyagi.iyagipharmacy_back.domain.auth.controller.OAuthController;
 import com.iyagi.iyagipharmacy_back.global.exception.BusinessException;
+import com.iyagi.iyagipharmacy_back.domain.user.repository.SocialAccountRepository;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+import java.util.Optional;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
@@ -19,11 +26,15 @@ class KakaoOAuthTests {
     private final RestClient.Builder builder = RestClient.builder();
     private final MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
     private final KakaoOAuthClient client = new KakaoOAuthClient("app", "https://app.test/callback", "secret", builder.build());
-    private final OAuthController controller = new OAuthController(client);
+    private final SocialAccountRepository accounts = mock(SocialAccountRepository.class);
+    private final OAuthController controller = new OAuthController(client, accounts);
     private final MockHttpSession session = new MockHttpSession();
 
-    @Test
-    void exchangesCodeAndAcceptsCallbackOnceForStartingBrowser() {
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void exchangesCodeAndAcceptsCallbackOnceForStartingBrowser(boolean linked) {
+        when(accounts.findUserId("kakao", "123")).thenReturn(linked ? Optional.of(42L) : Optional.empty());
+        session.setAttribute("signup.pending.kakaoUserId", 999L);
         var uri = controller.start(session).getHeaders().getLocation();
         assertThat(uri.getHost()).isEqualTo("kauth.kakao.com");
         String state = UriComponentsBuilder.fromUri(uri).build().getQueryParams().getFirst("state");
@@ -37,8 +48,17 @@ class KakaoOAuthTests {
                 .andRespond(withSuccess("{\"access_token\":\"token\"}", MediaType.APPLICATION_JSON));
         server.expect(requestTo("https://kapi.kakao.com/v2/user/me")).andExpect(header("Authorization", "Bearer token"))
                 .andRespond(withSuccess("{\"id\":123}", MediaType.APPLICATION_JSON));
-        assertThat(controller.callback(session, state, "abc", null).getStatusCode()).isEqualTo(HttpStatus.NO_CONTENT);
+        var response = controller.callback(session, state, "abc", null);
+        if (linked) {
+            assertThat(response.getStatusCode()).isEqualTo(HttpStatus.NO_CONTENT);
+            assertThat(session.getAttribute("signup.pending.kakaoUserId")).isNull();
+        } else {
+            assertThat(response.getStatusCode()).isEqualTo(HttpStatus.FOUND);
+            assertThat(response.getHeaders().getLocation()).hasToString("/signup");
+            assertThat(session.getAttribute("signup.pending.kakaoUserId")).isEqualTo(123L);
+        }
         assertThatThrownBy(() -> controller.callback(session, state, "abc", null)).isInstanceOf(BusinessException.class);
+        verify(accounts).findUserId("kakao", "123");
         server.verify();
     }
 

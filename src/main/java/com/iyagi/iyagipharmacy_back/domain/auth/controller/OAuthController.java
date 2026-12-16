@@ -3,7 +3,10 @@ package com.iyagi.iyagipharmacy_back.domain.auth.controller;
 import com.iyagi.iyagipharmacy_back.domain.auth.service.KakaoOAuthClient;
 import com.iyagi.iyagipharmacy_back.global.exception.BusinessException;
 import com.iyagi.iyagipharmacy_back.global.exception.ErrorCode;
+import com.iyagi.iyagipharmacy_back.domain.user.repository.SocialAccountRepository;
 import jakarta.servlet.http.HttpSession;
+import java.net.URI;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.springframework.http.HttpStatus;
@@ -15,9 +18,13 @@ import org.springframework.web.bind.annotation.*;
 @RequestMapping("/api/v1/auth/oauth/kakao")
 public class OAuthController {
     private static final String STATE_KEY = "kakao.oauth.state";
+    static final String PENDING_KAKAO_ID = "signup.pending.kakaoUserId";
+    private static final URI SIGNUP_LOCATION = URI.create("/signup");
     private final KakaoOAuthClient kakao;
+    private final SocialAccountRepository socialAccounts;
 
-    public OAuthController(KakaoOAuthClient kakao) {
+    public OAuthController(KakaoOAuthClient kakao, SocialAccountRepository socialAccounts) {
+        this.socialAccounts = socialAccounts;
         this.kakao = kakao;
     }
 
@@ -27,6 +34,7 @@ public class OAuthController {
     public ResponseEntity<Void> start(HttpSession session) {
         String state = UUID.randomUUID().toString();
         var location = kakao.authorizationUri(state);
+        session.removeAttribute(PENDING_KAKAO_ID);
         session.setAttribute(STATE_KEY, new Attempt(state, new AtomicBoolean()));
         return ResponseEntity.status(HttpStatus.FOUND).location(location).build();
     }
@@ -41,7 +49,14 @@ public class OAuthController {
         if (error != null || !StringUtils.hasText(code)) {
             throw new BusinessException(ErrorCode.INVALID_INPUT);
         }
-        kakao.fetchKakaoUserId(code);
-        return ResponseEntity.noContent().build();
+        long kakaoUserId = kakao.fetchKakaoUserId(code);
+
+        Optional<Long> linkedUserId = socialAccounts.findUserId("kakao", Long.toString(kakaoUserId));
+        if (linkedUserId.isPresent()) {
+            return ResponseEntity.noContent().build();
+        }
+
+        session.setAttribute(PENDING_KAKAO_ID, kakaoUserId);
+        return ResponseEntity.status(HttpStatus.FOUND).location(SIGNUP_LOCATION).build();
     }
 }
