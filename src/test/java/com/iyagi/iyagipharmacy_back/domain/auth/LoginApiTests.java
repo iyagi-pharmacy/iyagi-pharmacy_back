@@ -97,9 +97,11 @@ class LoginApiTests {
     }
 
     @Test
-    void allowsAnonymousKakaoLogin() throws Exception {
+    void allowsAnonymousKakaoLoginAndChecksState() throws Exception {
         mvc.perform(get("/api/v1/auth/oauth/kakao/start"))
                 .andExpect(status().isFound());
+        mvc.perform(get("/api/v1/auth/oauth/kakao/callback").param("state", "unknown").param("code", "code"))
+                .andExpect(status().isBadRequest());
     }
 
     /** 자동 로그인은 14일 쿠키를 발급하며, 지난 세션은 현재 사용자 조회에서 거절한다. */
