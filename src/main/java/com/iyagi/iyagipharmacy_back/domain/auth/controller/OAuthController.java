@@ -4,6 +4,8 @@ import com.iyagi.iyagipharmacy_back.domain.auth.service.KakaoOAuthClient;
 import com.iyagi.iyagipharmacy_back.global.exception.BusinessException;
 import com.iyagi.iyagipharmacy_back.global.exception.ErrorCode;
 import com.iyagi.iyagipharmacy_back.domain.user.repository.SocialAccountRepository;
+import com.iyagi.iyagipharmacy_back.domain.auth.service.LoginSessionService;
+import org.springframework.http.HttpHeaders;
 import jakarta.servlet.http.HttpSession;
 import java.net.URI;
 import java.util.Optional;
@@ -23,7 +25,13 @@ public class OAuthController {
     private final KakaoOAuthClient kakao;
     private final SocialAccountRepository socialAccounts;
 
-    public OAuthController(KakaoOAuthClient kakao, SocialAccountRepository socialAccounts) {
+    private final LoginSessionService sessions;
+    private final SessionCookie cookie;
+
+    public OAuthController(KakaoOAuthClient kakao, SocialAccountRepository socialAccounts,
+                           LoginSessionService sessions, SessionCookie cookie) {
+        this.sessions = sessions;
+        this.cookie = cookie;
         this.socialAccounts = socialAccounts;
         this.kakao = kakao;
     }
@@ -53,7 +61,10 @@ public class OAuthController {
 
         Optional<Long> linkedUserId = socialAccounts.findUserId("kakao", Long.toString(kakaoUserId));
         if (linkedUserId.isPresent()) {
-            return ResponseEntity.noContent().build();
+            var issued = sessions.loginLinkedMember(linkedUserId.get());
+            return ResponseEntity.status(HttpStatus.FOUND).location(URI.create("/"))
+                    .header(HttpHeaders.SET_COOKIE, cookie.create(issued.token(), issued.duration()).toString())
+                    .build();
         }
 
         session.setAttribute(PENDING_KAKAO_ID, kakaoUserId);

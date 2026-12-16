@@ -10,9 +10,7 @@ import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import java.time.Duration;
 import java.util.List;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpHeaders;
-import org.springframework.http.ResponseCookie;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.web.csrf.CsrfToken;
 import org.springframework.web.bind.annotation.CookieValue;
@@ -27,26 +25,19 @@ public class LoginController {
     public static final String COOKIE_NAME = "IYAGI_SESSION";
     private final LoginSessionService sessions;
     private final JdbcTemplate jdbc;
-    private final boolean secureCookie;
-    private final String sameSite;
+    private final SessionCookie cookie;
 
-    public LoginController(LoginSessionService sessions, JdbcTemplate jdbc,
-                           @Value("${app.auth.cookie-secure:false}") boolean secureCookie,
-                           @Value("${app.auth.same-site:Lax}") String sameSite) {
-        if ("None".equalsIgnoreCase(sameSite) && !secureCookie) {
-            throw new IllegalArgumentException("SameSite=None requires AUTH_COOKIE_SECURE=true");
-        }
+    public LoginController(LoginSessionService sessions, JdbcTemplate jdbc, SessionCookie cookie) {
         this.sessions = sessions;
         this.jdbc = jdbc;
-        this.secureCookie = secureCookie;
-        this.sameSite = sameSite;
+        this.cookie = cookie;
     }
 
     /** 아이디와 비밀번호가 맞으면 설정한 유지 기간의 HttpOnly 쿠키를 발급한다. */
     @PostMapping("/api/auth/login")
     public ApiResponse<UserInfo> login(@Valid @RequestBody LoginRequest request, HttpServletResponse response) {
         var issued = sessions.login(request.loginId(), request.password(), request.autoLogin());
-        response.addHeader(HttpHeaders.SET_COOKIE, cookie(issued.token(), issued.duration()).toString());
+        response.addHeader(HttpHeaders.SET_COOKIE, cookie.create(issued.token(), issued.duration()).toString());
         return ApiResponse.success(info(issued.user()));
     }
 
@@ -61,7 +52,7 @@ public class LoginController {
     public ApiResponse<Void> logout(@CookieValue(name = COOKIE_NAME, required = false) String token,
                                     HttpServletResponse response) {
         sessions.logout(token);
-        response.addHeader(HttpHeaders.SET_COOKIE, cookie("", Duration.ZERO).toString());
+        response.addHeader(HttpHeaders.SET_COOKIE, cookie.create("", Duration.ZERO).toString());
         return ApiResponse.successWithoutData();
     }
 
@@ -70,11 +61,6 @@ public class LoginController {
     public ApiResponse<CsrfInfo> csrf(HttpServletRequest request) {
         CsrfToken token = (CsrfToken) request.getAttribute(CsrfToken.class.getName());
         return ApiResponse.success(new CsrfInfo(token.getHeaderName(), token.getToken()));
-    }
-
-    private ResponseCookie cookie(String value, Duration maxAge) {
-        return ResponseCookie.from(COOKIE_NAME, value).httpOnly(true).secure(secureCookie)
-                .sameSite(sameSite).path("/").maxAge(maxAge).build();
     }
 
     private UserInfo info(User user) {

@@ -10,6 +10,7 @@ import com.iyagi.iyagipharmacy_back.domain.user.repository.SocialAccountReposito
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import com.iyagi.iyagipharmacy_back.domain.auth.controller.SessionCookie;
 import java.util.Optional;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -27,13 +28,15 @@ class KakaoOAuthTests {
     private final MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
     private final KakaoOAuthClient client = new KakaoOAuthClient("app", "https://app.test/callback", "secret", builder.build());
     private final SocialAccountRepository accounts = mock(SocialAccountRepository.class);
-    private final OAuthController controller = new OAuthController(client, accounts);
+    private final LoginSessionService sessions = mock(LoginSessionService.class);
+    private final OAuthController controller = new OAuthController(client, accounts, sessions, new SessionCookie(false, "Lax"));
     private final MockHttpSession session = new MockHttpSession();
 
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
     void exchangesCodeAndAcceptsCallbackOnceForStartingBrowser(boolean linked) {
         when(accounts.findUserId("kakao", "123")).thenReturn(linked ? Optional.of(42L) : Optional.empty());
+        when(sessions.loginLinkedMember(42L)).thenReturn(new LoginSessionService.IssuedSession(null, "token", LoginSessionService.NORMAL_DURATION));
         session.setAttribute("signup.pending.kakaoUserId", 999L);
         var uri = controller.start(session).getHeaders().getLocation();
         assertThat(uri.getHost()).isEqualTo("kauth.kakao.com");
@@ -50,7 +53,9 @@ class KakaoOAuthTests {
                 .andRespond(withSuccess("{\"id\":123}", MediaType.APPLICATION_JSON));
         var response = controller.callback(session, state, "abc", null);
         if (linked) {
-            assertThat(response.getStatusCode()).isEqualTo(HttpStatus.NO_CONTENT);
+            assertThat(response.getStatusCode()).isEqualTo(HttpStatus.FOUND);
+            assertThat(response.getHeaders().getLocation()).hasToString("/");
+            assertThat(response.getHeaders().getFirst("Set-Cookie")).contains("IYAGI_SESSION=token", "HttpOnly");
             assertThat(session.getAttribute("signup.pending.kakaoUserId")).isNull();
         } else {
             assertThat(response.getStatusCode()).isEqualTo(HttpStatus.FOUND);
