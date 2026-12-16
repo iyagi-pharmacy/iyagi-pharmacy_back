@@ -41,6 +41,7 @@ public class OAuthController {
         if (error != null || !StringUtils.hasText(code)) {
             throw new BusinessException(ErrorCode.INVALID_INPUT);
         }
+        kakao.fetchKakaoUserId(code);
         return ResponseEntity.noContent().build();
     }
 }
