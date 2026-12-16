@@ -32,6 +32,7 @@ import tools.jackson.databind.json.JsonMapper;
         "spring.datasource.username=sa",
         "spring.datasource.password=",
         "spring.jpa.hibernate.ddl-auto=create-drop",
+        "KAKAO_REST_API_KEY=test-client",
         "spring.ai.openai.api-key=login-test",
         "spring.ai.openai.base-url=http://127.0.0.1:1"
 })
@@ -93,6 +94,12 @@ class LoginApiTests {
         mvc.perform(post("/api/auth/logout").cookie(cookie, csrf.getCookie("XSRF-TOKEN"))
                         .header("X-XSRF-TOKEN", token))
                 .andExpect(status().isOk());
+    }
+
+    @Test
+    void allowsAnonymousKakaoLogin() throws Exception {
+        mvc.perform(get("/api/v1/auth/oauth/kakao/start"))
+                .andExpect(status().isFound());
     }
 
     /** 자동 로그인은 14일 쿠키를 발급하며, 지난 세션은 현재 사용자 조회에서 거절한다. */

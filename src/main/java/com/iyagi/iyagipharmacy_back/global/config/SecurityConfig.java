@@ -54,6 +54,7 @@ public class SecurityConfig {
         return http
                 .cors(cors -> cors.configurationSource(corsConfigurationSource))
                 .authorizeHttpRequests(auth -> auth
+                        .requestMatchers(HttpMethod.GET, "/api/v1/auth/oauth/kakao/start").permitAll()
                         .requestMatchers(signup, nicknameAvailability, loginIdAvailability, sendEmailCode,
                                 confirmEmailCode, provinces, districts, login, me, logout, csrfToken)
                         .permitAll()
