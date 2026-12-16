@@ -9,6 +9,7 @@ import com.iyagi.iyagipharmacy_back.domain.user.repository.UserRepository;
 import com.iyagi.iyagipharmacy_back.global.exception.BusinessException;
 import com.iyagi.iyagipharmacy_back.global.exception.ErrorCode;
 import com.iyagi.iyagipharmacy_back.global.storage.FileStorageService;
+import com.iyagi.iyagipharmacy_back.domain.user.repository.SocialAccountRepository;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.Locale;
@@ -36,10 +37,12 @@ public class SignupService {
     private final FileStorageService storage;
     private final SignupEmailVerificationService emailVerification;
     private final RegionRepository regions;
+    private final SocialAccountRepository socialAccounts;
 
     public SignupService(UserRepository users, UserConsentRepository userConsents, PasswordEncoder passwordEncoder,
                          FileStorageService storage, SignupEmailVerificationService emailVerification,
-                         RegionRepository regions) {
+                         RegionRepository regions, SocialAccountRepository socialAccounts) {
+        this.socialAccounts = socialAccounts;
         this.users = users;
         this.userConsents = userConsents;
         this.passwordEncoder = passwordEncoder;
@@ -62,7 +65,7 @@ public class SignupService {
 
     /** 가입 정보와 동의 기록을 한 트랜잭션에서 저장한다. 사진이 있으면 저장 키를 사용자에 연결한다. */
     @Transactional
-    public void signup(SignupRequest request, MultipartFile profileImage) {
+    public void signup(SignupRequest request, MultipartFile profileImage, Long pendingKakaoId) {
         // 가입과 중복 검사에서 동일한 값을 사용하도록 아이디와 이메일을 정규화한다.
         String loginId = normalizeLoginId(request.loginId());
         String email = SignupEmailVerificationService.normalizeEmail(request.email());
@@ -103,6 +106,9 @@ public class SignupService {
                 fullName, nickname, request.age().byteValue(), request.gender(),
                 request.phoneNumber().replace("-", ""), regionCode);
         saveUser(user);
+        if (pendingKakaoId != null) {
+            socialAccounts.linkKakao(user.getId(), pendingKakaoId);
+        }
 
         // 같은 요청에서 동의한 두 약관에는 같은 서버 시각을 기록한다.
         Instant consentedAt = Instant.now();

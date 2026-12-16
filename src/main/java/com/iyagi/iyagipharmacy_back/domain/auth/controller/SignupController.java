@@ -5,6 +5,7 @@ import com.iyagi.iyagipharmacy_back.domain.auth.service.SignupService;
 import com.iyagi.iyagipharmacy_back.global.exception.BusinessException;
 import com.iyagi.iyagipharmacy_back.global.exception.ErrorCode;
 import com.iyagi.iyagipharmacy_back.global.response.ApiResponse;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import java.util.List;
 import org.springframework.http.HttpStatus;
@@ -57,9 +58,8 @@ public class SignupController {
     /** 가입 정보만 담은 JSON 요청을 처리한다. */
     @PostMapping(path = "/api/auth/signup", consumes = MediaType.APPLICATION_JSON_VALUE)
     @ResponseStatus(HttpStatus.CREATED)
-    public ApiResponse<Void> signup(@Valid @RequestBody SignupRequest request) {
-        signupService.signup(request, null);
-        return ApiResponse.successWithoutData();
+    public ApiResponse<Void> signup(@Valid @RequestBody SignupRequest request, HttpServletRequest http) {
+        return completeSignup(request, null, http);
     }
 
     /** JSON 가입 정보와 선택 사진을 각각 멀티파트로 받는다. */
@@ -67,13 +67,22 @@ public class SignupController {
     @ResponseStatus(HttpStatus.CREATED)
     public ApiResponse<Void> signupWithOptionalImage(
             @Valid @RequestPart("signup") SignupRequest request,
-            @RequestPart(name = "profileImage", required = false) List<MultipartFile> profileImages) {
+            @RequestPart(name = "profileImage", required = false) List<MultipartFile> profileImages, HttpServletRequest http) {
         // 같은 이름의 사진 파트가 여러 개 들어오면 임의로 하나를 선택하지 않고 거절한다.
         if (profileImages != null && profileImages.size() > 1) {
             throw new BusinessException(ErrorCode.INVALID_PROFILE_IMAGE);
         }
         MultipartFile profileImage = profileImages == null || profileImages.isEmpty() ? null : profileImages.getFirst();
-        signupService.signup(request, profileImage);
+        return completeSignup(request, profileImage, http);
+    }
+
+    private ApiResponse<Void> completeSignup(SignupRequest request, MultipartFile image, HttpServletRequest http) {
+        var session = http.getSession(false);
+        Long kakaoId = session == null ? null : (Long) session.getAttribute(OAuthController.PENDING_KAKAO_ID);
+        signupService.signup(request, image, kakaoId);
+        if (kakaoId != null && kakaoId.equals(session.getAttribute(OAuthController.PENDING_KAKAO_ID))) {
+            session.removeAttribute(OAuthController.PENDING_KAKAO_ID);
+        }
         return ApiResponse.successWithoutData();
     }
 }

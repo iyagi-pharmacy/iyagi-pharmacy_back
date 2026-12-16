@@ -1,5 +1,13 @@
 package com.iyagi.iyagipharmacy_back.domain.auth;
 
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.redirectedUrl;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.when;
+import java.net.URI;
+import java.util.concurrent.ThreadLocalRandom;
+import org.springframework.mock.web.MockHttpSession;
+import com.iyagi.iyagipharmacy_back.domain.auth.service.KakaoOAuthClient;
+import org.springframework.web.util.UriComponentsBuilder;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verify;
@@ -496,6 +504,50 @@ class SignupApiTests {
         signup(duplicate)
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code").value("AUTH_002"));
+    }
+
+    @MockitoBean
+    private KakaoOAuthClient kakao;
+
+    @Test
+    void newKakaoMemberSignsUpThenLogsInWithSameAccount() throws Exception {
+        if (System.getenv("SIGNUP_TEST_DB_URL") == null) {
+            jdbc.execute("""
+                    CREATE TABLE IF NOT EXISTS user_social_accounts (
+                        id BIGINT AUTO_INCREMENT PRIMARY KEY, user_id BIGINT NOT NULL REFERENCES users(id),
+                        provider VARCHAR(32) NOT NULL, provider_subject VARCHAR(255) NOT NULL,
+                        UNIQUE(provider, provider_subject))
+                    """);
+        }
+        long subject = ThreadLocalRandom.current().nextLong(1, Long.MAX_VALUE);
+        when(kakao.fetchKakaoUserId("test-code")).thenReturn(subject);
+        when(kakao.authorizationUri(anyString()))
+                .thenAnswer(call -> URI.create("https://example.test/authorize?state=" + call.getArgument(0)));
+        var browser = new MockHttpSession();
+        kakaoCallback(browser).andExpect(status().isFound())
+                .andExpect(redirectedUrl("/signup"));
+
+        mvc.perform(post(SIGNUP_URL).session(browser).contentType(MediaType.APPLICATION_JSON)
+                        .content(JSON.writeValueAsString(validRequest())))
+                .andExpect(status().isCreated());
+        assertThat(browser.getAttribute("signup.pending.kakaoUserId")).isNull();
+
+        var login = kakaoCallback(browser).andExpect(status().isFound())
+                .andExpect(redirectedUrl("/"))
+                .andReturn().getResponse();
+        var cookie = login.getCookie("IYAGI_SESSION");
+        assertThat(cookie).isNotNull();
+        mvc.perform(get("/api/auth/me").cookie(cookie)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.loginId").value(loginId));
+    }
+
+    private ResultActions kakaoCallback(MockHttpSession browser) throws Exception {
+        String location = mvc.perform(get("/api/v1/auth/oauth/kakao/start").session(browser))
+                .andExpect(status().isFound()).andReturn().getResponse().getRedirectedUrl();
+        String state = UriComponentsBuilder.fromUriString(location)
+                .build().getQueryParams().getFirst("state");
+        return mvc.perform(get("/api/v1/auth/oauth/kakao/callback").session(browser)
+                .param("state", state).param("code", "test-code"));
     }
 
     /** 파일 없는 가입을 JSON 요청으로 전송한다. */

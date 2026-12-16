@@ -1,5 +1,8 @@
 package com.iyagi.iyagipharmacy_back.domain.user.repository;
 
+import com.iyagi.iyagipharmacy_back.global.exception.ErrorCode;
+import com.iyagi.iyagipharmacy_back.global.exception.BusinessException;
+import org.springframework.dao.DuplicateKeyException;
 import java.util.Optional;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
@@ -10,6 +13,21 @@ public class SocialAccountRepository {
 
     public SocialAccountRepository(JdbcClient jdbc) {
         this.jdbc = jdbc;
+    }
+
+    public void linkKakao(long userId, long kakaoId) {
+        try {
+            jdbc.sql("""
+                    INSERT INTO user_social_accounts (user_id, provider, provider_subject)
+                    VALUES (:userId, 'kakao', :subject)
+                    """)
+                    .param("userId", userId)
+                    .param("subject", Long.toString(kakaoId))
+                    .update();
+        } catch (DuplicateKeyException ex) {
+            throw new BusinessException(
+                    ErrorCode.SOCIAL_ACCOUNT_ALREADY_LINKED);
+        }
     }
 
     public Optional<Long> findUserId(String provider, String providerSubject) {
