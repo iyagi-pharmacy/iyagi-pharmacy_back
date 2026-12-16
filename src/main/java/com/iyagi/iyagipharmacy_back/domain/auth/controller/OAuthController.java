@@ -6,6 +6,7 @@ import com.iyagi.iyagipharmacy_back.global.exception.ErrorCode;
 import com.iyagi.iyagipharmacy_back.domain.user.repository.SocialAccountRepository;
 import com.iyagi.iyagipharmacy_back.domain.auth.service.LoginSessionService;
 import org.springframework.http.HttpHeaders;
+import com.iyagi.iyagipharmacy_back.domain.auth.dto.SocialIdentity;
 import jakarta.servlet.http.HttpSession;
 import java.net.URI;
 import java.util.Optional;
@@ -17,11 +18,12 @@ import org.springframework.util.StringUtils;
 import org.springframework.web.bind.annotation.*;
 
 @RestController
-@RequestMapping("/api/v1/auth/oauth/kakao")
+@RequestMapping("/api/v1/auth/oauth/{provider:kakao}")
 public class OAuthController {
-    private static final String STATE_KEY = "kakao.oauth.state";
+    private static final String STATE_KEY = "social.oauth.state";
     static final String PENDING_KAKAO_ID = "signup.pending.kakaoUserId";
     private static final URI SIGNUP_LOCATION = URI.create("/signup");
+    static final String PENDING_SOCIAL = "signup.pending.socialIdentity";
     private final KakaoOAuthClient kakao;
     private final SocialAccountRepository socialAccounts;
 
@@ -36,30 +38,37 @@ public class OAuthController {
         this.kakao = kakao;
     }
 
-    private record Attempt(String state, AtomicBoolean consumed) implements java.io.Serializable {}
+    private record Attempt(String provider, String state, AtomicBoolean consumed) implements java.io.Serializable {}
 
     @GetMapping("/start")
-    public ResponseEntity<Void> start(HttpSession session) {
+    public ResponseEntity<Void> start(@PathVariable String provider, HttpSession session) {
         String state = UUID.randomUUID().toString();
-        var location = kakao.authorizationUri(state);
+        var location = switch (provider) {
+            case "kakao" -> kakao.authorizationUri(state);
+            default -> throw new BusinessException(ErrorCode.INVALID_INPUT);
+        };
+        session.removeAttribute(PENDING_SOCIAL);
         session.removeAttribute(PENDING_KAKAO_ID);
-        session.setAttribute(STATE_KEY, new Attempt(state, new AtomicBoolean()));
+        session.setAttribute(STATE_KEY, new Attempt(provider, state, new AtomicBoolean()));
         return ResponseEntity.status(HttpStatus.FOUND).location(location).build();
     }
 
     @GetMapping("/callback")
-    public ResponseEntity<Void> callback(HttpSession session, @RequestParam(required = false) String state,
+    public ResponseEntity<Void> callback(@PathVariable String provider, HttpSession session, @RequestParam(required = false) String state,
             @RequestParam(required = false) String code, @RequestParam(required = false) String error) {
         var attempt = (Attempt) session.getAttribute(STATE_KEY);
-        if (attempt == null || !attempt.state().equals(state) || !attempt.consumed().compareAndSet(false, true)) {
+        if (attempt == null || !provider.equals(attempt.provider()) || !attempt.state().equals(state) || !attempt.consumed().compareAndSet(false, true)) {
             throw new BusinessException(ErrorCode.INVALID_INPUT);
         }
         if (error != null || !StringUtils.hasText(code)) {
             throw new BusinessException(ErrorCode.INVALID_INPUT);
         }
-        long kakaoUserId = kakao.fetchKakaoUserId(code);
+        String subject = switch (provider) {
+            case "kakao" -> Long.toString(kakao.fetchKakaoUserId(code));
+            default -> throw new BusinessException(ErrorCode.INVALID_INPUT);
+        };
 
-        Optional<Long> linkedUserId = socialAccounts.findUserId("kakao", Long.toString(kakaoUserId));
+        Optional<Long> linkedUserId = socialAccounts.findUserId(provider, subject);
         if (linkedUserId.isPresent()) {
             var issued = sessions.loginLinkedMember(linkedUserId.get());
             return ResponseEntity.status(HttpStatus.FOUND).location(URI.create("/"))
@@ -67,7 +76,7 @@ public class OAuthController {
                     .build();
         }
 
-        session.setAttribute(PENDING_KAKAO_ID, kakaoUserId);
+        session.setAttribute(PENDING_SOCIAL, new SocialIdentity(provider, subject));
         return ResponseEntity.status(HttpStatus.FOUND).location(SIGNUP_LOCATION).build();
     }
 }

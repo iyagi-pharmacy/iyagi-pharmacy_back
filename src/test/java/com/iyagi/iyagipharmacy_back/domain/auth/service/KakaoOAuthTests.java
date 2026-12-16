@@ -11,6 +11,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import com.iyagi.iyagipharmacy_back.domain.auth.controller.SessionCookie;
+import com.iyagi.iyagipharmacy_back.domain.auth.dto.SocialIdentity;
 import java.util.Optional;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -38,14 +39,14 @@ class KakaoOAuthTests {
         when(accounts.findUserId("kakao", "123")).thenReturn(linked ? Optional.of(42L) : Optional.empty());
         when(sessions.loginLinkedMember(42L)).thenReturn(new LoginSessionService.IssuedSession(null, "token", LoginSessionService.NORMAL_DURATION));
         session.setAttribute("signup.pending.kakaoUserId", 999L);
-        var uri = controller.start(session).getHeaders().getLocation();
+        var uri = controller.start("kakao", session).getHeaders().getLocation();
         assertThat(uri.getHost()).isEqualTo("kauth.kakao.com");
         var params = UriComponentsBuilder.fromUri(uri).build().getQueryParams();
         assertThat(params.getFirst("prompt")).isEqualTo("login");
         String state = params.getFirst("state");
-        assertThatThrownBy(() -> controller.callback(new MockHttpSession(), state, "abc", null))
+        assertThatThrownBy(() -> controller.callback("kakao", new MockHttpSession(), state, "abc", null))
                 .isInstanceOf(BusinessException.class);
-        assertThatThrownBy(() -> controller.callback(session, "wrong", "abc", null))
+        assertThatThrownBy(() -> controller.callback("kakao", session, "wrong", "abc", null))
                 .isInstanceOf(BusinessException.class);
 
         server.expect(requestTo("https://kauth.kakao.com/oauth/token")).andExpect(method(HttpMethod.POST))
@@ -53,7 +54,7 @@ class KakaoOAuthTests {
                 .andRespond(withSuccess("{\"access_token\":\"token\"}", MediaType.APPLICATION_JSON));
         server.expect(requestTo("https://kapi.kakao.com/v2/user/me")).andExpect(header("Authorization", "Bearer token"))
                 .andRespond(withSuccess("{\"id\":123}", MediaType.APPLICATION_JSON));
-        var response = controller.callback(session, state, "abc", null);
+        var response = controller.callback("kakao", session, state, "abc", null);
         if (linked) {
             assertThat(response.getStatusCode()).isEqualTo(HttpStatus.FOUND);
             assertThat(response.getHeaders().getLocation()).hasToString("/");
@@ -62,9 +63,9 @@ class KakaoOAuthTests {
         } else {
             assertThat(response.getStatusCode()).isEqualTo(HttpStatus.FOUND);
             assertThat(response.getHeaders().getLocation()).hasToString("/signup");
-            assertThat(session.getAttribute("signup.pending.kakaoUserId")).isEqualTo(123L);
+            assertThat(session.getAttribute("signup.pending.socialIdentity")).isEqualTo(new SocialIdentity("kakao", "123"));
         }
-        assertThatThrownBy(() -> controller.callback(session, state, "abc", null)).isInstanceOf(BusinessException.class);
+        assertThatThrownBy(() -> controller.callback("kakao", session, state, "abc", null)).isInstanceOf(BusinessException.class);
         verify(accounts).findUserId("kakao", "123");
         server.verify();
     }

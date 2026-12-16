@@ -530,7 +530,7 @@ class SignupApiTests {
         mvc.perform(post(SIGNUP_URL).session(browser).contentType(MediaType.APPLICATION_JSON)
                         .content(JSON.writeValueAsString(validRequest())))
                 .andExpect(status().isCreated());
-        assertThat(browser.getAttribute("signup.pending.kakaoUserId")).isNull();
+        assertThat(browser.getAttribute("signup.pending.socialIdentity")).isNull();
 
         var login = kakaoCallback(browser).andExpect(status().isFound())
                 .andExpect(redirectedUrl("/"))

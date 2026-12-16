@@ -5,6 +5,7 @@ import com.iyagi.iyagipharmacy_back.domain.auth.service.SignupService;
 import com.iyagi.iyagipharmacy_back.global.exception.BusinessException;
 import com.iyagi.iyagipharmacy_back.global.exception.ErrorCode;
 import com.iyagi.iyagipharmacy_back.global.response.ApiResponse;
+import com.iyagi.iyagipharmacy_back.domain.auth.dto.SocialIdentity;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import java.util.List;
@@ -78,9 +79,17 @@ public class SignupController {
 
     private ApiResponse<Void> completeSignup(SignupRequest request, MultipartFile image, HttpServletRequest http) {
         var session = http.getSession(false);
-        Long kakaoId = session == null ? null : (Long) session.getAttribute(OAuthController.PENDING_KAKAO_ID);
-        signupService.signup(request, image, kakaoId);
-        if (kakaoId != null && kakaoId.equals(session.getAttribute(OAuthController.PENDING_KAKAO_ID))) {
+        SocialIdentity pending = session == null ? null : (SocialIdentity) session.getAttribute(OAuthController.PENDING_SOCIAL);
+        // 이전 버전에서 카카오 인증을 마치고 가입 중이던 세션도 처리한다.
+        Long legacy = session == null ? null : (Long) session.getAttribute(OAuthController.PENDING_KAKAO_ID);
+        if (pending == null && legacy != null) {
+            pending = new SocialIdentity("kakao", legacy.toString());
+        }
+        signupService.signup(request, image, pending);
+        if (pending != null && pending.equals(session.getAttribute(OAuthController.PENDING_SOCIAL))) {
+            session.removeAttribute(OAuthController.PENDING_SOCIAL);
+        }
+        if (legacy != null && legacy.equals(session.getAttribute(OAuthController.PENDING_KAKAO_ID))) {
             session.removeAttribute(OAuthController.PENDING_KAKAO_ID);
         }
         return ApiResponse.successWithoutData();
