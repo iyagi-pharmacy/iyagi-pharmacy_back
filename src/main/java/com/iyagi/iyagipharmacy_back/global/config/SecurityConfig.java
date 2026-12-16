@@ -56,7 +56,8 @@ public class SecurityConfig {
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers(HttpMethod.GET, "/api/v1/auth/oauth/kakao/start",
                                 "/api/v1/auth/oauth/kakao/callback", "/api/v1/auth/oauth/naver/start",
-                                "/api/v1/auth/oauth/naver/callback").permitAll()
+                                "/api/v1/auth/oauth/naver/callback", "/api/v1/auth/oauth/google/start",
+                                "/api/v1/auth/oauth/google/callback").permitAll()
                         .requestMatchers(signup, nicknameAvailability, loginIdAvailability, sendEmailCode,
                                 confirmEmailCode, provinces, districts, login, me, logout, csrfToken)
                         .permitAll()

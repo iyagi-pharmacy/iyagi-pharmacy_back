@@ -52,7 +52,7 @@ class NaverOAuthTests {
 
     @Test
     void rejectsWrongProviderWrongStateCancellationAndReplay() {
-        var controller = new OAuthController(mock(), naver, mock(), mock(), mock());
+        var controller = new OAuthController(mock(), naver, mock(), mock(), mock(), mock());
         var session = new MockHttpSession();
         var location = controller.start("naver", session).getHeaders().getLocation();
         String state = UriComponentsBuilder.fromUri(location).build().getQueryParams().getFirst("state");

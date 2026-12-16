@@ -4,6 +4,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.when;
 import com.iyagi.iyagipharmacy_back.domain.auth.service.NaverOAuthClient;
+import com.iyagi.iyagipharmacy_back.domain.auth.service.GoogleOAuthClient;
 import java.net.URI;
 import java.util.concurrent.ThreadLocalRandom;
 import org.springframework.mock.web.MockHttpSession;
@@ -511,10 +512,13 @@ class SignupApiTests {
     private KakaoOAuthClient kakao;
 
     @MockitoBean
+    private GoogleOAuthClient google;
+
+    @MockitoBean
     private NaverOAuthClient naver;
 
     @ParameterizedTest
-    @ValueSource(strings = {"kakao", "naver"})
+    @ValueSource(strings = {"kakao", "naver", "google"})
     void newSocialMemberSignsUpThenLogsInWithSameAccount(String provider) throws Exception {
         if (System.getenv("SIGNUP_TEST_DB_URL") == null) {
             jdbc.execute("""
@@ -527,6 +531,9 @@ class SignupApiTests {
         long subject = ThreadLocalRandom.current().nextLong(1, Long.MAX_VALUE);
         when(kakao.fetchKakaoUserId("test-code")).thenReturn(subject);
         when(naver.fetchSubject(eq("test-code"), anyString())).thenReturn("naver-" + subject);
+        when(google.fetchSubject("test-code")).thenReturn("google-" + subject);
+        when(google.authorizationUri(anyString()))
+                .thenAnswer(call -> URI.create("https://example.test/authorize?state=" + call.getArgument(0)));
         when(naver.authorizationUri(anyString()))
                 .thenAnswer(call -> URI.create("https://example.test/authorize?state=" + call.getArgument(0)));
         when(kakao.authorizationUri(anyString()))
