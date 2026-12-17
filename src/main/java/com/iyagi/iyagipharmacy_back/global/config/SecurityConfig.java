@@ -35,6 +35,7 @@ public class SecurityConfig {
         CookieCsrfTokenRepository csrfRepository = CookieCsrfTokenRepository.withHttpOnlyFalse();
         csrfRepository.setCookieCustomizer(cookie -> cookie.sameSite(sameSite).secure(secureCookie));
         var signup = PathPatternRequestMatcher.withDefaults().matcher(HttpMethod.POST, "/api/auth/signup");
+        var socialSignup = PathPatternRequestMatcher.withDefaults().matcher(HttpMethod.POST, "/api/auth/social-signup");
         var nicknameAvailability = PathPatternRequestMatcher.withDefaults()
                 .matcher(HttpMethod.GET, "/api/auth/nickname-availability");
         var loginIdAvailability = PathPatternRequestMatcher.withDefaults()
@@ -58,17 +59,17 @@ public class SecurityConfig {
                                 "/api/v1/auth/oauth/kakao/callback", "/api/v1/auth/oauth/naver/start",
                                 "/api/v1/auth/oauth/naver/callback", "/api/v1/auth/oauth/google/start",
                                 "/api/v1/auth/oauth/google/callback").permitAll()
-                        .requestMatchers(signup, nicknameAvailability, loginIdAvailability, sendEmailCode,
+                        .requestMatchers(signup, socialSignup, nicknameAvailability, loginIdAvailability, sendEmailCode,
                                 confirmEmailCode, provinces, districts, login, me, logout, csrfToken)
                         .permitAll()
                         // 약국 관리 API에는 약국 담당자 역할을 요구한다. 개별 자원 소속 검사는 해당 API에서 수행한다.
                         .requestMatchers("/api/staff/**").hasRole("PHARMACY_STAFF")
                         .anyRequest().authenticated())
                 .addFilterBefore(new SessionAuthenticationFilter(sessions), UsernamePasswordAuthenticationFilter.class)
-                // 가입은 기존 세션과 독립적으로 새 계정을 만드는 요청이므로 이 경로만 CSRF 검사에서 제외한다.
+                // 소셜 가입은 폼에 발급한 세션별 일회용 헤더를 별도로 검증한다.
                 .csrf(csrf -> csrf.csrfTokenRepository(csrfRepository)
                         .csrfTokenRequestHandler(new CsrfTokenRequestAttributeHandler())
-                        .ignoringRequestMatchers(signup, sendEmailCode, confirmEmailCode, login))
+                        .ignoringRequestMatchers(signup, socialSignup, sendEmailCode, confirmEmailCode, login))
                 .exceptionHandling(errors -> errors
                         .authenticationEntryPoint((request, response, failure) -> {
                             ErrorCode code = request.getAttribute(SessionAuthenticationFilter.SESSION_ERROR_ATTRIBUTE)

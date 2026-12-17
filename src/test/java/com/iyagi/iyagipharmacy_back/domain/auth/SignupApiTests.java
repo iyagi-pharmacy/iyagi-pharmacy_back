@@ -539,13 +539,28 @@ class SignupApiTests {
         when(kakao.authorizationUri(anyString()))
                 .thenAnswer(call -> URI.create("https://example.test/authorize?state=" + call.getArgument(0)));
         var browser = new MockHttpSession();
-        socialCallback(browser, provider).andExpect(status().isFound())
-                .andExpect(redirectedUrl("/signup"));
-
-        mvc.perform(post(SIGNUP_URL).session(browser).contentType(MediaType.APPLICATION_JSON)
-                        .content(JSON.writeValueAsString(validRequest())))
+        String first = signupAttempt(browser, provider);
+        // 첫 폼이 열린 뒤 같은 브라우저에서 다른 계정으로 인증한다.
+        when(kakao.fetchKakaoUserId("test-code")).thenReturn(subject + 1);
+        when(naver.fetchSubject(eq("test-code"), anyString())).thenReturn("second-" + subject);
+        when(google.fetchSubject("test-code")).thenReturn("second-" + subject);
+        String second = signupAttempt(browser, provider);
+        byte[] body = JSON.writeValueAsBytes(validRequest());
+        String url = "/api/auth/social-signup";
+        mvc.perform(post(url).session(browser).header("X-Signup-Attempt", first)
+                        .contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("SOCIAL_SIGNUP_EXPIRED"));
+        mvc.perform(post(url).header("X-Signup-Attempt", second)
+                        .contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("SOCIAL_SIGNUP_EXPIRED"));
+        assertAccountNotSaved();
+        // 같은 이메일 인증 토큰으로 현재 폼을 제출할 수 있어야 한다.
+        mvc.perform(multipart(url).file(new MockMultipartFile("signup", "", MediaType.APPLICATION_JSON_VALUE, body))
+                        .session(browser).header("X-Signup-Attempt", second))
                 .andExpect(status().isCreated());
-        assertThat(browser.getAttribute("signup.pending.socialIdentity")).isNull();
+        mvc.perform(post(url).session(browser).header("X-Signup-Attempt", second)
+                        .contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("SOCIAL_SIGNUP_EXPIRED"));
 
         var login = socialCallback(browser, provider).andExpect(status().isFound())
                 .andExpect(redirectedUrl("/"))
@@ -554,6 +569,14 @@ class SignupApiTests {
         assertThat(cookie).isNotNull();
         mvc.perform(get("/api/auth/me").cookie(cookie)).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.loginId").value(loginId));
+    }
+
+    private String signupAttempt(MockHttpSession browser, String provider) throws Exception {
+        String location = socialCallback(browser, provider).andExpect(status().isFound())
+                .andReturn().getResponse().getRedirectedUrl();
+        URI uri = URI.create(location);
+        assertThat(uri.getPath()).isEqualTo("/signup/social");
+        return UUID.fromString(uri.getFragment()).toString();
     }
 
     private ResultActions socialCallback(MockHttpSession browser, String provider) throws Exception {

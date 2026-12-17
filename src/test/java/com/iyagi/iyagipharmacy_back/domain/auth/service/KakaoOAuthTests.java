@@ -11,7 +11,6 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import com.iyagi.iyagipharmacy_back.domain.auth.controller.SessionCookie;
-import com.iyagi.iyagipharmacy_back.domain.auth.dto.SocialIdentity;
 import java.util.Optional;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -62,8 +61,8 @@ class KakaoOAuthTests {
             assertThat(session.getAttribute("signup.pending.kakaoUserId")).isNull();
         } else {
             assertThat(response.getStatusCode()).isEqualTo(HttpStatus.FOUND);
-            assertThat(response.getHeaders().getLocation()).hasToString("/signup");
-            assertThat(session.getAttribute("signup.pending.socialIdentity")).isEqualTo(new SocialIdentity("kakao", "123"));
+            assertThat(response.getHeaders().getLocation().getPath()).isEqualTo("/signup/social");
+            assertThat(response.getHeaders().getLocation().getFragment()).isNotBlank();
         }
         assertThatThrownBy(() -> controller.callback("kakao", session, state, "abc", null)).isInstanceOf(BusinessException.class);
         verify(accounts).findUserId("kakao", "123");

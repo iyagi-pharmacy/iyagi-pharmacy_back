@@ -98,8 +98,18 @@ class LoginApiTests {
                 .andExpect(status().isOk());
     }
 
+    private void createSocialTable() {
+        jdbc.execute("""
+                CREATE TABLE IF NOT EXISTS user_social_accounts (
+                    id BIGINT AUTO_INCREMENT PRIMARY KEY, user_id BIGINT NOT NULL REFERENCES users(id),
+                    provider VARCHAR(32) NOT NULL, provider_subject VARCHAR(255) NOT NULL,
+                    UNIQUE (provider, provider_subject))
+                """);
+    }
+
     @Test
     void allowsAnonymousKakaoLoginAndChecksState() throws Exception {
+        createSocialTable();
         mvc.perform(get("/api/v1/auth/oauth/kakao/start"))
                 .andExpect(status().isFound());
         mvc.perform(get("/api/v1/auth/oauth/kakao/callback").param("state", "unknown").param("code", "code"))
@@ -107,13 +117,24 @@ class LoginApiTests {
     }
 
     @Test
+    void blocksSocialStartUntilIdentityConstraintExists() throws Exception {
+        // 이 테스트 컨텍스트는 전용 인메모리 H2를 사용한다.
+        jdbc.execute("DROP TABLE IF EXISTS user_social_accounts");
+        String start = "/api/v1/auth/oauth/kakao/start";
+        mvc.perform(get(start)).andExpect(status().isServiceUnavailable());
+        jdbc.execute("CREATE TABLE user_social_accounts (user_id BIGINT, provider VARCHAR, provider_subject VARCHAR)");
+        try {
+            mvc.perform(get(start)).andExpect(status().isServiceUnavailable());
+            jdbc.execute("CREATE UNIQUE INDEX identity_pair ON user_social_accounts(provider, provider_subject)");
+            mvc.perform(get(start)).andExpect(status().isFound());
+        } finally {
+            jdbc.execute("DROP TABLE user_social_accounts");
+        }
+    }
+
+    @Test
     void findsMemberOnlyForMatchingSocialProviderAndSubject() {
-        jdbc.execute("""
-                CREATE TABLE IF NOT EXISTS user_social_accounts (
-                    id BIGINT AUTO_INCREMENT PRIMARY KEY, user_id BIGINT NOT NULL REFERENCES users(id),
-                    provider VARCHAR(32) NOT NULL, provider_subject VARCHAR(255) NOT NULL,
-                    UNIQUE (provider, provider_subject))
-                """);
+        createSocialTable();
         long memberId = users.findByLoginId(loginId).orElseThrow().getId();
         jdbc.update("INSERT INTO user_social_accounts (user_id, provider, provider_subject) VALUES (?, ?, ?)",
                 memberId, "google", "123");

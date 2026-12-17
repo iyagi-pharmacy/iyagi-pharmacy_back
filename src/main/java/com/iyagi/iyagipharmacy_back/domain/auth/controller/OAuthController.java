@@ -14,6 +14,7 @@ import java.net.URI;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.util.StringUtils;
@@ -22,10 +23,7 @@ import org.springframework.web.bind.annotation.*;
 @RestController
 @RequestMapping("/api/v1/auth/oauth/{provider:kakao|naver|google}")
 public class OAuthController {
-    private static final String STATE_KEY = "social.oauth.state";
-    static final String PENDING_KAKAO_ID = "signup.pending.kakaoUserId";
-    private static final URI SIGNUP_LOCATION = URI.create("/signup");
-    static final String PENDING_SOCIAL = "signup.pending.socialIdentity";
+    static final String STATE_KEY = "social.oauth.attempt.v2";
     private final GoogleOAuthClient google;
     private final NaverOAuthClient naver;
     private final KakaoOAuthClient kakao;
@@ -44,10 +42,14 @@ public class OAuthController {
         this.google = google;
     }
 
-    private record Attempt(String provider, String state, AtomicBoolean consumed) implements java.io.Serializable {}
+    record PendingSignup(String id, SocialIdentity identity) implements java.io.Serializable {}
+
+    record Attempt(String provider, String state, AtomicBoolean consumed,
+                   AtomicReference<PendingSignup> pending) implements java.io.Serializable {}
 
     @GetMapping("/start")
     public ResponseEntity<Void> start(@PathVariable String provider, HttpSession session) {
+        socialAccounts.requireReady();
         String state = UUID.randomUUID().toString();
         var location = switch (provider) {
             case "google" -> google.authorizationUri(state);
@@ -55,10 +57,10 @@ public class OAuthController {
             case "kakao" -> kakao.authorizationUri(state);
             default -> throw new BusinessException(ErrorCode.INVALID_INPUT);
         };
-        // 새 소셜 로그인을 시작하면 이전 계정으로 진행하던 가입 대기 정보도 비운다.
-        session.removeAttribute(PENDING_SOCIAL);
-        session.removeAttribute(PENDING_KAKAO_ID);
-        session.setAttribute(STATE_KEY, new Attempt(provider, state, new AtomicBoolean()));
+        // 구버전에서 대기하던 신원도 폐기해 롤백 시 다시 사용되지 않게 한다.
+        session.removeAttribute("signup.pending.socialIdentity");
+        session.removeAttribute("signup.pending.kakaoUserId");
+        session.setAttribute(STATE_KEY, new Attempt(provider, state, new AtomicBoolean(), new AtomicReference<>()));
         return ResponseEntity.status(HttpStatus.FOUND).location(location).build();
     }
 
@@ -73,6 +75,7 @@ public class OAuthController {
         if (error != null || !StringUtils.hasText(code)) {
             throw new BusinessException(ErrorCode.INVALID_INPUT);
         }
+        socialAccounts.requireReady();
         String subject = switch (provider) {
             case "google" -> google.fetchSubject(code);
             case "naver" -> naver.fetchSubject(code, state);
@@ -89,8 +92,9 @@ public class OAuthController {
                     .build();
         }
 
-        // 연결된 회원이 없으면 인증한 계정을 세션에 보관해 회원가입 제출 시 연결한다.
-        session.setAttribute(PENDING_SOCIAL, new SocialIdentity(provider, subject));
-        return ResponseEntity.status(HttpStatus.FOUND).location(SIGNUP_LOCATION).build();
+        // 콜백 처리 중 새 인증이 시작되어도 이전 시도가 새 시도의 가입 정보를 덮어쓰지 않는다.
+        String signupId = UUID.randomUUID().toString();
+        attempt.pending().set(new PendingSignup(signupId, new SocialIdentity(provider, subject)));
+        return ResponseEntity.status(HttpStatus.FOUND).location(URI.create("/signup/social#" + signupId)).build();
     }
 }
