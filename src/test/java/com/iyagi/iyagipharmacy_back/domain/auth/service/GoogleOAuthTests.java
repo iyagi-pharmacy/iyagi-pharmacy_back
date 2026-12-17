@@ -54,7 +54,7 @@ class GoogleOAuthTests {
     void rejectsWrongProviderWrongStateCancellationAndReplay() {
         var controller = new OAuthController(mock(), mock(), google, mock(), mock(), mock());
         var session = new MockHttpSession();
-        var location = controller.start("google", session).getHeaders().getLocation();
+        var location = controller.start("google", session, null).getHeaders().getLocation();
         String state = UriComponentsBuilder.fromUri(location).build().getQueryParams().getFirst("state");
         assertThatThrownBy(() -> controller.callback("kakao", session, state, "abc", null)).isInstanceOf(BusinessException.class);
         assertThatThrownBy(() -> controller.callback("google", session, "wrong", "abc", null)).isInstanceOf(BusinessException.class);

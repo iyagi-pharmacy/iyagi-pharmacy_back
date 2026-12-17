@@ -38,7 +38,7 @@ class KakaoOAuthTests {
         when(accounts.findUserId("kakao", "123")).thenReturn(linked ? Optional.of(42L) : Optional.empty());
         when(sessions.loginLinkedMember(42L)).thenReturn(new LoginSessionService.IssuedSession(null, "token", LoginSessionService.NORMAL_DURATION));
         session.setAttribute("signup.pending.kakaoUserId", 999L);
-        var uri = controller.start("kakao", session).getHeaders().getLocation();
+        var uri = controller.start("kakao", session, "/reservations?tab=active#latest").getHeaders().getLocation();
         assertThat(uri.getHost()).isEqualTo("kauth.kakao.com");
         var params = UriComponentsBuilder.fromUri(uri).build().getQueryParams();
         assertThat(params.getFirst("prompt")).isEqualTo("login");
@@ -56,12 +56,13 @@ class KakaoOAuthTests {
         var response = controller.callback("kakao", session, state, "abc", null);
         if (linked) {
             assertThat(response.getStatusCode()).isEqualTo(HttpStatus.FOUND);
-            assertThat(response.getHeaders().getLocation()).hasToString("/");
+            assertThat(response.getHeaders().getLocation()).hasToString("/reservations?tab=active#latest");
             assertThat(response.getHeaders().getFirst("Set-Cookie")).contains("IYAGI_SESSION=token", "HttpOnly");
             assertThat(session.getAttribute("signup.pending.kakaoUserId")).isNull();
         } else {
             assertThat(response.getStatusCode()).isEqualTo(HttpStatus.FOUND);
             assertThat(response.getHeaders().getLocation().getPath()).isEqualTo("/signup/social");
+            assertThat(response.getHeaders().getLocation().getQuery()).isEqualTo("redirect=/reservations?tab=active#latest");
             assertThat(response.getHeaders().getLocation().getFragment()).isNotBlank();
         }
         assertThatThrownBy(() -> controller.callback("kakao", session, state, "abc", null)).isInstanceOf(BusinessException.class);
