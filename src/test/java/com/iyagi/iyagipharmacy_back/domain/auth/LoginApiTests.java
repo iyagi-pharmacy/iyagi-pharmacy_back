@@ -8,6 +8,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.iyagi.iyagipharmacy_back.domain.user.entity.User;
 import com.iyagi.iyagipharmacy_back.domain.user.repository.UserRepository;
+import com.iyagi.iyagipharmacy_back.domain.user.repository.SocialAccountRepository;
 import jakarta.persistence.EntityManager;
 import jakarta.servlet.http.Cookie;
 import java.sql.Timestamp;
@@ -32,6 +33,7 @@ import tools.jackson.databind.json.JsonMapper;
         "spring.datasource.username=sa",
         "spring.datasource.password=",
         "spring.jpa.hibernate.ddl-auto=create-drop",
+        "KAKAO_REST_API_KEY=test-client",
         "spring.ai.openai.api-key=login-test",
         "spring.ai.openai.base-url=http://127.0.0.1:1"
 })
@@ -43,6 +45,7 @@ class LoginApiTests {
 
     @Autowired MockMvc mvc;
     @Autowired UserRepository users;
+    @Autowired SocialAccountRepository socialAccounts;
     @Autowired PasswordEncoder passwords;
     @Autowired JdbcTemplate jdbc;
     @Autowired EntityManager entityManager;
@@ -93,6 +96,53 @@ class LoginApiTests {
         mvc.perform(post("/api/auth/logout").cookie(cookie, csrf.getCookie("XSRF-TOKEN"))
                         .header("X-XSRF-TOKEN", token))
                 .andExpect(status().isOk());
+    }
+
+    private void createSocialTable() {
+        jdbc.execute("""
+                CREATE TABLE IF NOT EXISTS user_social_accounts (
+                    id BIGINT AUTO_INCREMENT PRIMARY KEY, user_id BIGINT NOT NULL REFERENCES users(id),
+                    provider VARCHAR(32) NOT NULL, provider_subject VARCHAR(255) NOT NULL,
+                    UNIQUE (provider, provider_subject))
+                """);
+    }
+
+    @Test
+    void allowsAnonymousKakaoLoginAndChecksState() throws Exception {
+        createSocialTable();
+        mvc.perform(get("/api/v1/auth/oauth/kakao/start"))
+                .andExpect(status().isFound());
+        mvc.perform(get("/api/v1/auth/oauth/kakao/callback").param("state", "unknown").param("code", "code"))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void blocksSocialStartUntilIdentityConstraintExists() throws Exception {
+        // 이 테스트 컨텍스트는 전용 인메모리 H2를 사용한다.
+        jdbc.execute("DROP TABLE IF EXISTS user_social_accounts");
+        String start = "/api/v1/auth/oauth/kakao/start";
+        mvc.perform(get(start)).andExpect(status().isServiceUnavailable());
+        jdbc.execute("CREATE TABLE user_social_accounts (user_id BIGINT, provider VARCHAR, provider_subject VARCHAR)");
+        try {
+            mvc.perform(get(start)).andExpect(status().isServiceUnavailable());
+            jdbc.execute("CREATE UNIQUE INDEX identity_pair ON user_social_accounts(provider, provider_subject)");
+            mvc.perform(get(start)).andExpect(status().isFound());
+        } finally {
+            jdbc.execute("DROP TABLE user_social_accounts");
+        }
+    }
+
+    @Test
+    void findsMemberOnlyForMatchingSocialProviderAndSubject() {
+        createSocialTable();
+        long memberId = users.findByLoginId(loginId).orElseThrow().getId();
+        jdbc.update("INSERT INTO user_social_accounts (user_id, provider, provider_subject) VALUES (?, ?, ?)",
+                memberId, "google", "123");
+        assertThat(socialAccounts.findUserId("kakao", "123")).isEmpty();
+        jdbc.update("INSERT INTO user_social_accounts (user_id, provider, provider_subject) VALUES (?, ?, ?)",
+                memberId, "kakao", "123");
+        assertThat(socialAccounts.findUserId("kakao", "123")).contains(memberId);
+        assertThat(socialAccounts.findUserId("kakao", "456")).isEmpty();
     }
 
     /** 자동 로그인은 14일 쿠키를 발급하며, 지난 세션은 현재 사용자 조회에서 거절한다. */

@@ -136,8 +136,9 @@ PENDING -> APPROVED | REJECTED
 POST   /api/auth/login
 POST   /api/auth/logout
 POST   /api/auth/signup
-GET    /api/auth/social/{provider}/authorize
-POST   /api/auth/social/{provider}/complete
+POST   /api/auth/social-signup
+GET    /api/v1/auth/oauth/{provider}/start
+GET    /api/v1/auth/oauth/{provider}/callback
 GET    /api/users/me
 PATCH  /api/users/me
 POST   /api/users/me/profile-image
@@ -145,7 +146,11 @@ GET    /api/users/me/consents
 POST   /api/users/me/consents
 ```
 
-회원가입 요청에는 `loginId`, `email`, `password`, `fullName`, `nickname`, `age`, `gender`, `phoneNumber`, `regionCode`, 약관 종류별 `documentVersion`이 필요하다. 소셜 가입은 제공자가 전달하지 않은 필드만 추가 입력한다.
+회원가입 요청에는 `loginId`, `email`, `password`, `fullName`, `nickname`, `age`, `gender`, `phoneNumber`, `regionCode`, 약관 종류별 `documentVersion`이 필요하다. 이메일 인증 토큰도 함께 제출한다.
+
+미연결 소셜 계정의 콜백은 `/signup/social#<가입 시도 ID>`로 이동한다. 이 폼은 개설 시 받은 ID를 `X-Signup-Attempt` 헤더에 담아 같은 브라우저 세션에서 `POST /api/auth/social-signup`으로 제출한다. JSON과 사진을 첨부한 multipart 모두 일반 가입과 같은 본문을 사용한다. 다른 소셜 인증을 시작했거나 세션이 만료되면 `409 SOCIAL_SIGNUP_EXPIRED`를 표시하고 재인증한다. 일반 가입 API로 재시도하면 안 된다.
+
+배포 시 프론트와 백엔드 모두 전용 경로를 지원하는지 확인한 뒤 소셜 로그인을 공개한다. 이전 버전에서 이미 열린 소셜 폼은 일반 가입 폼과 같은 URL을 사용하므로 새 콜백부터 다시 시작해야 한다. 소셜 경로는 DB 연결 테이블과 두 식별자의 복합 고유 인덱스를 확인하며 준비되지 않은 환경에서는 `503 SOCIAL_SCHEMA_UNAVAILABLE`를 반환한다.
 
 ### 기본 로그인과 세션
 

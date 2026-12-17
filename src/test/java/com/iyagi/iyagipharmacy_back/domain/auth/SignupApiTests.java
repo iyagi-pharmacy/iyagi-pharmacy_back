@@ -1,5 +1,15 @@
 package com.iyagi.iyagipharmacy_back.domain.auth;
 
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.redirectedUrl;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.when;
+import com.iyagi.iyagipharmacy_back.domain.auth.service.NaverOAuthClient;
+import com.iyagi.iyagipharmacy_back.domain.auth.service.GoogleOAuthClient;
+import java.net.URI;
+import java.util.concurrent.ThreadLocalRandom;
+import org.springframework.mock.web.MockHttpSession;
+import com.iyagi.iyagipharmacy_back.domain.auth.service.KakaoOAuthClient;
+import org.springframework.web.util.UriComponentsBuilder;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verify;
@@ -496,6 +506,86 @@ class SignupApiTests {
         signup(duplicate)
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code").value("AUTH_002"));
+    }
+
+    @MockitoBean
+    private KakaoOAuthClient kakao;
+
+    @MockitoBean
+    private GoogleOAuthClient google;
+
+    @MockitoBean
+    private NaverOAuthClient naver;
+
+    @ParameterizedTest
+    @ValueSource(strings = {"kakao", "naver", "google"})
+    void newSocialMemberSignsUpThenLogsInWithSameAccount(String provider) throws Exception {
+        if (System.getenv("SIGNUP_TEST_DB_URL") == null) {
+            jdbc.execute("""
+                    CREATE TABLE IF NOT EXISTS user_social_accounts (
+                        id BIGINT AUTO_INCREMENT PRIMARY KEY, user_id BIGINT NOT NULL REFERENCES users(id),
+                        provider VARCHAR(32) NOT NULL, provider_subject VARCHAR(255) NOT NULL,
+                        UNIQUE(provider, provider_subject))
+                    """);
+        }
+        long subject = ThreadLocalRandom.current().nextLong(1, Long.MAX_VALUE);
+        when(kakao.fetchKakaoUserId("test-code")).thenReturn(subject);
+        when(naver.fetchSubject(eq("test-code"), anyString())).thenReturn("naver-" + subject);
+        when(google.fetchSubject("test-code")).thenReturn("google-" + subject);
+        when(google.authorizationUri(anyString()))
+                .thenAnswer(call -> URI.create("https://example.test/authorize?state=" + call.getArgument(0)));
+        when(naver.authorizationUri(anyString()))
+                .thenAnswer(call -> URI.create("https://example.test/authorize?state=" + call.getArgument(0)));
+        when(kakao.authorizationUri(anyString()))
+                .thenAnswer(call -> URI.create("https://example.test/authorize?state=" + call.getArgument(0)));
+        var browser = new MockHttpSession();
+        String first = signupAttempt(browser, provider);
+        // 첫 폼이 열린 뒤 같은 브라우저에서 다른 계정으로 인증한다.
+        when(kakao.fetchKakaoUserId("test-code")).thenReturn(subject + 1);
+        when(naver.fetchSubject(eq("test-code"), anyString())).thenReturn("second-" + subject);
+        when(google.fetchSubject("test-code")).thenReturn("second-" + subject);
+        String second = signupAttempt(browser, provider);
+        byte[] body = JSON.writeValueAsBytes(validRequest());
+        String url = "/api/auth/social-signup";
+        mvc.perform(post(url).session(browser).header("X-Signup-Attempt", first)
+                        .contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("SOCIAL_SIGNUP_EXPIRED"));
+        mvc.perform(post(url).header("X-Signup-Attempt", second)
+                        .contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("SOCIAL_SIGNUP_EXPIRED"));
+        assertAccountNotSaved();
+        // 같은 이메일 인증 토큰으로 현재 폼을 제출할 수 있어야 한다.
+        mvc.perform(multipart(url).file(new MockMultipartFile("signup", "", MediaType.APPLICATION_JSON_VALUE, body))
+                        .session(browser).header("X-Signup-Attempt", second))
+                .andExpect(status().isCreated());
+        mvc.perform(post(url).session(browser).header("X-Signup-Attempt", second)
+                        .contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("SOCIAL_SIGNUP_EXPIRED"));
+
+        var login = socialCallback(browser, provider).andExpect(status().isFound())
+                .andExpect(redirectedUrl("/"))
+                .andReturn().getResponse();
+        var cookie = login.getCookie("IYAGI_SESSION");
+        assertThat(cookie).isNotNull();
+        mvc.perform(get("/api/auth/me").cookie(cookie)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.loginId").value(loginId));
+    }
+
+    private String signupAttempt(MockHttpSession browser, String provider) throws Exception {
+        String location = socialCallback(browser, provider).andExpect(status().isFound())
+                .andReturn().getResponse().getRedirectedUrl();
+        URI uri = URI.create(location);
+        assertThat(uri.getPath()).isEqualTo("/signup/social");
+        return UUID.fromString(uri.getFragment()).toString();
+    }
+
+    private ResultActions socialCallback(MockHttpSession browser, String provider) throws Exception {
+        String location = mvc.perform(get("/api/v1/auth/oauth/" + provider + "/start").session(browser))
+                .andExpect(status().isFound()).andReturn().getResponse().getRedirectedUrl();
+        String state = UriComponentsBuilder.fromUriString(location)
+                .build().getQueryParams().getFirst("state");
+        return mvc.perform(get("/api/v1/auth/oauth/" + provider + "/callback").session(browser)
+                .param("state", state).param("code", "test-code"));
     }
 
     /** 파일 없는 가입을 JSON 요청으로 전송한다. */

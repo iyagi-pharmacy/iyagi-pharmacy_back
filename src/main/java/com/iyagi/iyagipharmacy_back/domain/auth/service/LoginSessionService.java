@@ -41,10 +41,20 @@ public class LoginSessionService {
         if (user == null || user.getPasswordHash() == null || !passwords.matches(password, user.getPasswordHash())) {
             throw new BusinessException(ErrorCode.INVALID_CREDENTIALS);
         }
+        return issue(user, autoLogin ? AUTO_DURATION : NORMAL_DURATION);
+    }
+
+    /** 소셜 계정 연결을 확인한 회원에게 기본 로그인과 같은 기간의 이약이 세션을 발급한다. */
+    @Transactional
+    public IssuedSession loginLinkedMember(long userId) {
+        User user = users.findById(userId).orElseThrow(() -> new BusinessException(ErrorCode.UNAUTHENTICATED));
+        return issue(user, NORMAL_DURATION);
+    }
+
+    private IssuedSession issue(User user, Duration duration) {
         byte[] bytes = new byte[32];
         random.nextBytes(bytes);
         String token = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
-        Duration duration = autoLogin ? AUTO_DURATION : NORMAL_DURATION;
         sessions.save(new UserSession(user, hash(token), Instant.now().plus(duration)));
         return new IssuedSession(user, token, duration);
     }
