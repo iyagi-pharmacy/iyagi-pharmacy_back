@@ -44,11 +44,24 @@ public class OAuthController {
 
     record PendingSignup(String id, SocialIdentity identity) implements java.io.Serializable {}
 
-    record Attempt(String provider, String state, AtomicBoolean consumed,
+    record Attempt(String provider, String state, String redirect, AtomicBoolean consumed,
                    AtomicReference<PendingSignup> pending) implements java.io.Serializable {}
 
+    private static String safeRedirect(String target) {
+        if (target == null || !target.startsWith("/") || target.startsWith("//")) return "/";
+        try {
+            URI uri = URI.create(target);
+            String path = uri.getPath();
+            if (!path.matches("/[a-zA-Z0-9/_-]*") || path.startsWith("//")) return "/";
+            return uri.toASCIIString();
+        } catch (IllegalArgumentException invalidUri) {
+            return "/";
+        }
+    }
+
     @GetMapping("/start")
-    public ResponseEntity<Void> start(@PathVariable String provider, HttpSession session) {
+    public ResponseEntity<Void> start(@PathVariable String provider, HttpSession session,
+            @RequestParam(required = false) String redirect) {
         socialAccounts.requireReady();
         String state = UUID.randomUUID().toString();
         var location = switch (provider) {
@@ -60,7 +73,7 @@ public class OAuthController {
         // 구버전에서 대기하던 신원도 폐기해 롤백 시 다시 사용되지 않게 한다.
         session.removeAttribute("signup.pending.socialIdentity");
         session.removeAttribute("signup.pending.kakaoUserId");
-        session.setAttribute(STATE_KEY, new Attempt(provider, state, new AtomicBoolean(), new AtomicReference<>()));
+        session.setAttribute(STATE_KEY, new Attempt(provider, state, safeRedirect(redirect), new AtomicBoolean(), new AtomicReference<>()));
         return ResponseEntity.status(HttpStatus.FOUND).location(location).build();
     }
 
@@ -85,9 +98,10 @@ public class OAuthController {
 
         // 식별자는 공급자 안에서만 고유하므로 공급자와 식별자를 함께 사용해 이약이 회원을 찾는다.
         Optional<Long> linkedUserId = socialAccounts.findUserId(provider, subject);
+        String redirect = safeRedirect(attempt.redirect());
         if (linkedUserId.isPresent()) {
             var issued = sessions.loginLinkedMember(linkedUserId.get());
-            return ResponseEntity.status(HttpStatus.FOUND).location(URI.create("/"))
+            return ResponseEntity.status(HttpStatus.FOUND).location(URI.create(redirect))
                     .header(HttpHeaders.SET_COOKIE, cookie.create(issued.token(), issued.duration()).toString())
                     .build();
         }
@@ -95,6 +109,10 @@ public class OAuthController {
         // 콜백 처리 중 새 인증이 시작되어도 이전 시도가 새 시도의 가입 정보를 덮어쓰지 않는다.
         String signupId = UUID.randomUUID().toString();
         attempt.pending().set(new PendingSignup(signupId, new SocialIdentity(provider, subject)));
-        return ResponseEntity.status(HttpStatus.FOUND).location(URI.create("/signup/social#" + signupId)).build();
+        String signupPath = "/signup/social";
+        if (!"/".equals(redirect)) {
+            signupPath += "?redirect=" + java.net.URLEncoder.encode(redirect, java.nio.charset.StandardCharsets.UTF_8);
+        }
+        return ResponseEntity.status(HttpStatus.FOUND).location(URI.create(signupPath + "#" + signupId)).build();
     }
 }

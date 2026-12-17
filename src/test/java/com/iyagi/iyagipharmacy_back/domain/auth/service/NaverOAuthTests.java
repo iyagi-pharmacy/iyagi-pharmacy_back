@@ -54,7 +54,7 @@ class NaverOAuthTests {
     void rejectsWrongProviderWrongStateCancellationAndReplay() {
         var controller = new OAuthController(mock(), naver, mock(), mock(), mock(), mock());
         var session = new MockHttpSession();
-        var location = controller.start("naver", session).getHeaders().getLocation();
+        var location = controller.start("naver", session, null).getHeaders().getLocation();
         String state = UriComponentsBuilder.fromUri(location).build().getQueryParams().getFirst("state");
         assertThatThrownBy(() -> controller.callback("kakao", session, state, "abc", null)).isInstanceOf(BusinessException.class);
         assertThatThrownBy(() -> controller.callback("naver", session, "wrong", "abc", null)).isInstanceOf(BusinessException.class);
