@@ -327,6 +327,9 @@ GET    /api/ai/conversations/{conversationId}
 POST   /api/ai/conversations/{conversationId}/messages
 ```
 
+- 새 백엔드 배포 전, 대상 MySQL에서 `ai_conversations.mode` 컬럼 유무와 기존 상담 건수를 확인한다.
+- `mode` 컬럼이 없고 기존 상담이 0건이면 `docs/sql/029-ai-conversation-mode.sql`을 1회 실행한다. 이미 컬럼이 있으면 `VARCHAR(32) NOT NULL`인지 확인한다.
+- `mode` 컬럼이 없고 기존 상담이 있으면 배포를 보류하고, 기존 상담별 모드를 확인해 채운 뒤 `NOT NULL`을 적용한다.
 - 증상, 사진 식별, 병용 확인은 모두 `ai_conversations`의 같은 메시지 스트림으로 후속 질문을 이어간다.
 - 증상 상담 결과는 일반의약품 후보와 공식 출처를 포함한다.
 - 사진 식별은 후보와 확신도, 식별 근거를 포함하되 확정 진단처럼 표현하지 않는다.
