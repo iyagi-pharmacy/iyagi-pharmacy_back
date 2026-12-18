@@ -1,0 +1,366 @@
+package com.iyagi.iyagipharmacy_back.domain.consultation;
+
+import java.util.ArrayList;
+
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.test.web.servlet.MockMvc;
+
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
+import org.springframework.security.test.context.support.WithMockUser;
+import static org.assertj.core.api.Assertions.assertThat;
+
+import com.iyagi.iyagipharmacy_back.domain.auth.controller.LoginController;
+import com.iyagi.iyagipharmacy_back.domain.auth.service.LoginSessionService;
+import com.iyagi.iyagipharmacy_back.domain.user.entity.User;
+import com.iyagi.iyagipharmacy_back.domain.user.repository.UserRepository;
+import jakarta.servlet.http.Cookie;
+import org.junit.jupiter.api.BeforeEach;
+import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.transaction.annotation.Transactional;
+import tools.jackson.databind.ObjectMapper;
+
+// 테스트 전용 H2 DB로 애플리케이션을 시작한다.
+@SpringBootTest(properties = {
+        "spring.datasource.url=jdbc:h2:mem:consultation;MODE=MySQL",
+        "spring.datasource.username=sa",
+        "spring.datasource.password=",
+        "spring.jpa.hibernate.ddl-auto=create-drop",
+        "spring.ai.openai.api-key=consultation-test",
+        "spring.ai.openai.base-url=http://127.0.0.1:1"
+})
+@AutoConfigureMockMvc
+class ConsultationApiTests {
+
+    // MockMvc로 실제 보안 필터를 거치는 HTTP 요청을 보낼 수 있다.
+    @Autowired
+    MockMvc mvc;
+
+    @Autowired UserRepository users;
+    @Autowired LoginSessionService sessions;
+    @Autowired JdbcTemplate jdbc;
+    @Autowired ObjectMapper objectMapper;
+
+    @BeforeEach
+    void prepareConversationTable() {
+        // 테스트용 H2에 상담 테이블을 준비한다. 로컬 MySQL에는 영향을 주지 않는다.
+        jdbc.execute("""
+            CREATE TABLE IF NOT EXISTS ai_conversations (
+                id BIGINT AUTO_INCREMENT PRIMARY KEY,
+                user_id BIGINT NOT NULL REFERENCES users(id),
+                mode VARCHAR(32) NOT NULL,
+                messages JSON NOT NULL,
+                created_at TIMESTAMP NOT NULL,
+                updated_at TIMESTAMP NOT NULL
+            )
+            """);
+    }
+
+    private Cookie consumerSession(String loginId) {
+        // 매번 독립적인 테스트 소비자를 만들어 실제 계정이나 비밀번호에 의존하지 않는다.
+        User user = users.saveAndFlush(new User(
+                loginId, loginId + "@example.test", null,
+                "테스트회원", loginId, (byte) 25, User.Gender.OTHER,
+                "01000000000", "11140"
+        ));
+
+        // 서버에 세션을 발급하고, 이후 요청에서 보안 필터가 읽을 쿠키로 전달한다.
+        var session = sessions.loginLinkedMember(user.getId());
+        return new Cookie(LoginController.COOKIE_NAME, session.token());
+    }
+
+    // 상담방을 생성하고 ID를 반환하는 메서드
+    private long createConversation(Cookie cookie) throws Exception {
+        // 전달받은 소비자의 세션으로 상담방을 만들고, 서버가 발급한 ID를 반환한다.
+        var response = mvc.perform(post("/api/v1/ai/conversations")
+                        .cookie(cookie)
+                        .with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                            {"mode":"SYMPTOM"}
+                            """))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.conversationId").isNumber())
+                .andReturn().getResponse();
+
+        return objectMapper.readTree(response.getContentAsByteArray())
+                .required("conversationId")
+                .asLong();
+    }
+
+    // ----------------------- 테스트 함수 -----------------------
+
+    // 테스트 1: 비로그인 사용자가 상담 목록 조회 테스트
+    @Test
+    void rejectsAnonymousConversationListRequest() throws Exception {
+        // 로그인 쿠키 없이 상담 목록을 요청한다.
+        mvc.perform(get("/api/v1/ai/conversations"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code").value("UNAUTHENTICATED"));
+    }
+
+    // 테스트 2: 소비자가 상담방을 만든 뒤, 서버가 돌려준 ID로 그 방을 다시 열 수 있는지 검증
+    @Test
+    @Transactional
+    void consumerCreatesAndReadsEmptyConversation() throws Exception {
+        Cookie cookie = consumerSession("consumer-one");
+        String url = "/api/v1/ai/conversations";
+
+        // ① 로그인한 소비자가 CSRF 토큰과 함께 상담방 생성을 요청한다.
+        var response = mvc.perform(post(url)
+                        .cookie(cookie)
+                        .with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                            {"mode":"SYMPTOM"}
+                            """))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.conversationId").isNumber())
+                .andReturn().getResponse();
+
+        // ② 생성 응답에서 실제 ID를 꺼낸다. 테스트 DB가 부여할 번호를 미리 가정하지 않는다.
+        long conversationId = objectMapper.readTree(response.getContentAsByteArray())
+                .required("conversationId")
+                .asLong();
+
+        // ③ 같은 소비자가 그 ID로 상세를 열면, 방금 만든 모드와 빈 대화 이력이 보여야 한다.
+        mvc.perform(get(url + "/" + conversationId).cookie(cookie))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.conversationId").value(conversationId))
+                .andExpect(jsonPath("$.mode").value("SYMPTOM"))
+                .andExpect(jsonPath("$.messages").isArray())
+                .andExpect(jsonPath("$.messages").isEmpty())
+                .andExpect(jsonPath("$.results").isArray())
+                .andExpect(jsonPath("$.results").isEmpty());
+    }
+
+    // 테스트 3: 잘못된 입력에 400 Bad Request가 반환되는지 검증
+    @Test
+    @Transactional
+    void rejectsInvalidConversationInputs() throws Exception {
+        Cookie cookie = consumerSession("invalid-input-user");
+        String url = "/api/v1/ai/conversations";
+
+        // 생성 요청: mode가 빠졌거나 지원하지 않는 값이면 400을 반환한다.
+        // 유효한 세션과 CSRF 토큰을 함께 보내 입력 검증까지 도달하게 한다.
+        for (String body : new String[]{"{}", "{\"mode\":\"UNKNOWN\"}"}) {
+            mvc.perform(post(url)
+                            .cookie(cookie)
+                            .with(csrf())
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(body))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.code").value("COMMON_001"));
+        }
+
+        // 목록 요청: 해석할 수 없는 커서를 보내면 입력 오류로 처리한다.
+        mvc.perform(get(url).cookie(cookie).param("cursor", "abc"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("COMMON_001"));
+
+        // 상세 요청: 상담방 ID는 양수여야 하므로 0을 보내면 400을 반환한다.
+        // '/0' 사용 이유: 잘못된 ID와 존재하지 않는 ID를 구분하기 위함
+        mvc.perform(get(url + "/0").cookie(cookie))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("COMMON_001"));
+    }
+
+    // 테스트 4: 두 소비자가 각각 상담방을 만들었을 때, 목록에 본인 상담만 조회되는지 검증
+    @Test
+    @Transactional
+    void listsOnlyConversationsOwnedByCurrentConsumer() throws Exception {
+        String url = "/api/v1/ai/conversations";
+
+        // 서로 다른 소비자 두 명이 같은 조건으로 상담방을 하나씩 만든다.
+        Cookie consumerA = consumerSession("list-user-a");
+        Cookie consumerB = consumerSession("list-user-b");
+        long conversationA = createConversation(consumerA);
+        long conversationB = createConversation(consumerB);
+
+        // A의 목록은 정확히 한 건이고, 그 ID는 A가 생성한 상담방이어야 한다.
+        mvc.perform(get(url).cookie(consumerA))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items.length()").value(1))
+                .andExpect(jsonPath("$.items[0].conversationId").value(conversationA));
+
+        // 같은 URL에 B의 쿠키를 보내면 B의 상담방 한 건만 반환돼야 한다.
+        mvc.perform(get(url).cookie(consumerB))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items.length()").value(1))
+                .andExpect(jsonPath("$.items[0].conversationId").value(conversationB));
+    }
+
+    // 테스트 5: 상담 상세 조회에서 403과 404를 구분하는 테스트
+    @Test
+    @Transactional
+    void distinguishesForbiddenConversationFromMissingConversation() throws Exception {
+        String url = "/api/v1/ai/conversations";
+
+        Cookie owner = consumerSession("detail-owner");
+        Cookie other = consumerSession("detail-other");
+        long conversationId = createConversation(owner);
+
+        // 존재하는 상담방이지만 요청자가 소유자가 아니므로 403을 반환한다.
+        mvc.perform(get(url + "/" + conversationId).cookie(other))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("FORBIDDEN"))
+                .andExpect(jsonPath("$.messages").doesNotExist())
+                .andExpect(jsonPath("$.results").doesNotExist());
+
+        // 같은 소비자가 테스트 DB에 없는 양수 ID를 조회하면 404를 반환한다.
+        mvc.perform(get(url + "/" + Long.MAX_VALUE).cookie(other))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value("CONVERSATION_NOT_FOUND"));
+    }
+
+    // 테스트 6: 약국 담당자가 소비자 전용 상담 API에 접근하면 403 Forbidden이 반환되는지 검증
+    @Test
+    @WithMockUser(roles = "PHARMACY_STAFF")
+    void rejectsPharmacyStaffFromConsumerConversationApis() throws Exception {
+        String url = "/api/v1/ai/conversations";
+
+        // 생성: 올바른 본문과 CSRF 토큰을 보내 역할 제한 때문에 거절되는지 확인한다.
+        mvc.perform(post(url)
+                        .with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                            {"mode":"SYMPTOM"}
+                            """))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("FORBIDDEN"));
+
+        // 목록: 약국 담당자는 소비자 상담 목록을 조회할 수 없다.
+        mvc.perform(get(url))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("FORBIDDEN"));
+
+        // 상세: 상담방의 존재 여부를 조회하기 전에 역할 검사에서 거절돼야 한다.
+        mvc.perform(get(url + "/1"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("FORBIDDEN"));
+    }
+
+    // 테스트 7: 갱신 시각이 같은 상담 21개가 두 페이지에 중복 및 누락 없이 나오는지 검증
+    @Test
+    @Transactional
+    void listsConversationsAcrossPagesWhenUpdatedTimesAreEqual() throws Exception {
+        String url = "/api/v1/ai/conversations";
+        Cookie consumer = consumerSession("paging-user");
+        var createdIds = new ArrayList<Long>();
+
+        // 같은 소비자의 상담 21개를 만들고 갱신 시각을 고정해 ID 정렬 조건을 검증한다.
+        for (int i = 0; i < 21; i++) {
+            long id = createConversation(consumer);
+            createdIds.add(id);
+            jdbc.update("""
+                UPDATE ai_conversations
+                SET updated_at = '2026-12-10 09:00:00'
+                WHERE id = ?
+                """, id);
+        }
+
+        // 첫 페이지에는 ID가 큰 상담부터 20개가 나오고, 다음 페이지 커서가 있어야 한다.
+        var firstResponse = mvc.perform(get(url).cookie(consumer))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items.length()").value(20))
+                .andReturn().getResponse();
+
+        var firstPage = objectMapper.readTree(firstResponse.getContentAsByteArray());
+        var firstItems = firstPage.required("items");
+        for (int i = 0; i < 20; i++) {
+            long actualId = firstItems.get(i).required("conversationId").asLong();
+            assertThat(actualId).isEqualTo(createdIds.get(20 - i));
+        }
+
+        // 클라이언트처럼 서버가 반환한 커서를 그대로 두 번째 요청에 사용한다.
+        String cursor = firstPage.required("nextCursor").asString();
+        assertThat(cursor).isNotBlank();
+
+        var secondResponse = mvc.perform(get(url).cookie(consumer).param("cursor", cursor))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items.length()").value(1))
+                .andExpect(jsonPath("$.items[0].conversationId").value(createdIds.getFirst()))
+                .andReturn().getResponse();
+
+        // 마지막 페이지는 nextCursor 필드를 포함하고, 그 값은 명시적으로 null이어야 한다.
+        var secondPage = objectMapper.readTree(secondResponse.getContentAsByteArray());
+        assertThat(secondPage.required("nextCursor").isNull()).isTrue();
+    }
+
+    // 테스트 8: 상담방을 다시 열었을 때 질문・답변 순서, 첨부 파일명, 결과 카드와 출처가 복원되는지 검증
+    @Test
+    @Transactional
+    void restoresMessagesAttachmentsAndResultCards() throws Exception {
+        Cookie owner = consumerSession("history-owner");
+        long conversationId = createConversation(owner);
+
+        // 테스트용 상담 이력: 첫 메시지는 사진을 첨부한 질문, 두 번째는 결과 카드가 있는 답변이다.
+        String history = """
+            [
+              {
+                "messageId": 301,
+                "role": "USER",
+                "text": "사진을 확인해 주세요.",
+                "createdAt": "2026-12-10T09:00:00+09:00",
+                "attachments": [{
+                  "fileName": "sample.png",
+                  "url": "https://private.example.test/original.png",
+                  "storageKey": "private/consultations/sample.png"
+                }]
+              },
+              {
+                "messageId": 302,
+                "role": "ASSISTANT",
+                "text": "조회 결과입니다.",
+                "createdAt": "2026-12-10T09:01:00+09:00",
+                "results": [{
+                  "title": "품목 정보",
+                  "description": "테스트용 품목 설명",
+                  "sourceName": "테스트 출처",
+                  "sourceUrl": "https://example.test/products/1"
+                }]
+              }
+            ]
+            """;
+
+        // H2의 JSON 컬럼에 문자열 대신 JSON 배열로 저장해, 이력이 있는 상담방을 준비한다.
+        jdbc.update("UPDATE ai_conversations SET messages = ? FORMAT JSON WHERE id = ?",
+                history, conversationId);
+
+        var response = mvc.perform(get("/api/v1/ai/conversations/" + conversationId).cookie(owner))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.conversationId").value(conversationId))
+
+                // 질문과 답변이 저장된 순서대로 복원되고, 첨부 파일명이 표시돼야 한다.
+                .andExpect(jsonPath("$.messages.length()").value(2))
+                .andExpect(jsonPath("$.messages[0].messageId").value(301))
+                .andExpect(jsonPath("$.messages[0].role").value("USER"))
+                .andExpect(jsonPath("$.messages[0].text").value("사진을 확인해 주세요."))
+                .andExpect(jsonPath("$.messages[0].attachments[0].fileName").value("sample.png"))
+                .andExpect(jsonPath("$.messages[1].messageId").value(302))
+                .andExpect(jsonPath("$.messages[1].role").value("ASSISTANT"))
+                .andExpect(jsonPath("$.messages[1].text").value("조회 결과입니다."))
+
+                // 결과 카드는 답변 메시지 302와 연결되고, 저장된 설명과 출처를 포함해야 한다.
+                .andExpect(jsonPath("$.results.length()").value(1))
+                .andExpect(jsonPath("$.results[0].messageId").value(302))
+                .andExpect(jsonPath("$.results[0].title").value("품목 정보"))
+                .andExpect(jsonPath("$.results[0].description").value("테스트용 품목 설명"))
+                .andExpect(jsonPath("$.results[0].sourceName").value("테스트 출처"))
+                .andExpect(jsonPath("$.results[0].sourceUrl").value("https://example.test/products/1"))
+                .andReturn().getResponse();
+
+        // 원본 사진 URL과 내부 저장소 키가 응답 어디에도 노출되지 않는지 확인한다.
+        assertThat(response.getContentAsString()).doesNotContain(
+                "https://private.example.test/original.png",
+                "private/consultations/sample.png"
+        );
+    }
+}
