@@ -31,6 +31,7 @@ public enum ErrorCode {
     UNAUTHENTICATED(HttpStatus.UNAUTHORIZED, "UNAUTHENTICATED", "로그인이 필요합니다."),
     SESSION_EXPIRED(HttpStatus.UNAUTHORIZED, "SESSION_EXPIRED", "로그인이 만료되었습니다."),
     FORBIDDEN(HttpStatus.FORBIDDEN, "FORBIDDEN", "접근 권한이 없습니다."),
+    CONVERSATION_NOT_FOUND(HttpStatus.NOT_FOUND, "CONVERSATION_NOT_FOUND", "상담방을 찾을 수 없습니다."),
     PHARMACY_NOT_FOUND(HttpStatus.NOT_FOUND, "PHARMACY_NOT_FOUND", "약국을 찾을 수 없습니다."),
     PHARMACY_SEARCH_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, "PHARMACY_SEARCH_UNAVAILABLE",
             "약국 정보를 불러올 수 없습니다. 잠시 후 다시 시도해 주세요."),

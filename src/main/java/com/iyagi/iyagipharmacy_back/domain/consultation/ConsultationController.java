@@ -12,6 +12,7 @@ import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.PathVariable;
 
 @RestController
 @RequestMapping("/api/v1/ai/conversations")
@@ -41,6 +42,16 @@ public class ConsultationController {
             @RequestParam(name = "cursor", required = false) String cursor
     ) {
         return consultationService.list(user.getId(), cursor);
+    }
+
+    // 상담 상세 조회
+    @GetMapping("/{id}")
+    public ConversationDetailResponse detail(
+            @AuthenticationPrincipal User user,
+            @PathVariable("id") long conversationId
+    ) {
+        // 상담방 ID는 URL에서, 소유권 검사에 사용할 사용자 ID는 로그인 세션에서 가져온다.
+        return consultationService.detail(user.getId(), conversationId);
     }
 
     public enum Mode {

@@ -7,21 +7,28 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.support.GeneratedKeyHolder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.jdbc.core.RowMapper;
 import com.iyagi.iyagipharmacy_back.global.exception.BusinessException;
 import com.iyagi.iyagipharmacy_back.global.exception.ErrorCode;
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeParseException;
 import java.util.List;
-import org.springframework.jdbc.core.RowMapper;
+import java.time.OffsetDateTime;
+import java.util.ArrayList;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 @Service
 public class ConsultationService {
 
     private final JdbcTemplate jdbc;
+    private final ObjectMapper objectMapper;
 
-    public ConsultationService(JdbcTemplate jdbc) {
+    public ConsultationService(JdbcTemplate jdbc, ObjectMapper objectMapper) {
         this.jdbc = jdbc;
+        this.objectMapper = objectMapper;
     }
 
     // 상담 생성
@@ -99,6 +106,97 @@ public class ConsultationService {
         String nextCursor = last.updatedAt().toLocalDateTime() + "_" + last.conversationId();
         return new ConversationListResponse(items, nextCursor);
     }
+
+    // 상담 상세 조회
+    @Transactional(readOnly = true)
+    public ConversationDetailResponse detail(long userId, long conversationId) {
+        // 0이나 음수는 유효한 상담방 ID가 아니므로 400으로 처리한다.
+        if (conversationId <= 0) {
+            throw new BusinessException(ErrorCode.INVALID_INPUT);
+        }
+
+        String sql = """
+            SELECT id, user_id, mode, updated_at, messages
+            FROM ai_conversations
+            WHERE id = ?
+            """;
+
+        return jdbc.query(sql, rs -> {
+            // 조회된 행이 없으면 404, 행은 있지만 소유자가 다르면 403이다.
+            if (!rs.next()) {
+                throw new BusinessException(ErrorCode.CONVERSATION_NOT_FOUND);
+            }
+            if (rs.getLong("user_id") != userId) {
+                throw new BusinessException(ErrorCode.FORBIDDEN);
+            }
+
+            // 소유권을 확인한 후에만 저장된 대화를 읽는다. JSON 배열의 순서가 대화 순서다.
+            List<StoredMessage> history = objectMapper.readValue(
+                    rs.getString("messages"),
+                    new TypeReference<List<StoredMessage>>() {}
+            );
+
+            var messages = new ArrayList<ConversationDetailResponse.Message>();
+            var results = new ArrayList<ConversationDetailResponse.ResultCard>();
+
+            for (StoredMessage entry : history) {
+                // 첨부가 없는 과거 메시지도 빈 배열로 복원한다.
+                var attachments = entry.attachments() == null
+                        ? List.<StoredAttachment>of()
+                        : entry.attachments();
+
+                var displayAttachments = attachments.stream()
+                        .map(file -> new ConversationDetailResponse.Attachment(file.fileName()))
+                        .toList();
+
+                messages.add(new ConversationDetailResponse.Message(
+                        entry.messageId(), entry.role(), entry.text(),
+                        entry.createdAt(), displayAttachments
+                ));
+
+                // 카드가 있는 메시지는 상세 응답의 results에도 담고, 원래 메시지 ID를 보존한다.
+                if (entry.results() != null) {
+                    for (StoredResult card : entry.results()) {
+                        results.add(new ConversationDetailResponse.ResultCard(
+                                entry.messageId(), card.title(), card.description(),
+                                card.sourceName(), card.sourceUrl()
+                        ));
+                    }
+                }
+            }
+
+            // 목록 조회와 동일한 시간대를 사용해 두 화면의 갱신 시각을 일치시킨다.
+            var updatedAt = rs.getObject("updated_at", LocalDateTime.class)
+                    .atZone(DB_ZONE)
+                    .toOffsetDateTime();
+
+            return new ConversationDetailResponse(
+                    rs.getLong("id"), rs.getString("mode"), updatedAt, messages, results
+            );
+        }, conversationId);
+    }
+
+    // DB의 메시지 JSON에서 상세 화면에 필요한 필드만 읽는다.
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    private record StoredMessage(
+            long messageId,
+            String role,
+            String text,
+            OffsetDateTime createdAt,
+            List<StoredAttachment> attachments,
+            List<StoredResult> results
+    ) {}
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    private record StoredAttachment(String fileName) {}
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    private record StoredResult(
+            String title,
+            String description,
+            String sourceName,
+            String sourceUrl
+    ) {}
 
     private record Cursor(LocalDateTime updatedAt, long id) {}
 
