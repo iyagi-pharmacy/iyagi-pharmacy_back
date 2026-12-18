@@ -200,17 +200,17 @@ class ConsultationApiTests {
     // 테스트 5: 상담 상세 조회에서 403과 404를 구분하는 테스트
     @Test
     @Transactional
-    void distinguishesForbiddenConversationFromMissingConversation() throws Exception {
+    void returnsNotFoundForOtherUsersConversationAndMissingConversation() throws Exception {
         String url = "/api/v1/ai/conversations";
 
         Cookie owner = consumerSession("detail-owner");
         Cookie other = consumerSession("detail-other");
         long conversationId = createConversation(owner);
 
-        // 존재하는 상담방이지만 요청자가 소유자가 아니므로 403을 반환한다.
+        // 다른 소비자의 상담 ID로 요청해도 상담방의 존재 여부를 알 수 없어야 한다.
         mvc.perform(get(url + "/" + conversationId).cookie(other))
-                .andExpect(status().isForbidden())
-                .andExpect(jsonPath("$.code").value("FORBIDDEN"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value("CONVERSATION_NOT_FOUND"))
                 .andExpect(jsonPath("$.messages").doesNotExist())
                 .andExpect(jsonPath("$.results").doesNotExist());
 

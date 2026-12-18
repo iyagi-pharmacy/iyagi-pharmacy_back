@@ -115,19 +115,17 @@ public class ConsultationService {
             throw new BusinessException(ErrorCode.INVALID_INPUT);
         }
 
+        // 상담방 ID와 로그인 사용자 ID가 모두 일치하는 행만 조회한다.
         String sql = """
-            SELECT id, user_id, mode, updated_at, messages
+            SELECT id, mode, updated_at, messages
             FROM ai_conversations
-            WHERE id = ?
-            """;
+            WHERE id = ? AND user_id = ?
+        """;
 
         return jdbc.query(sql, rs -> {
             // 조회된 행이 없으면 404, 행은 있지만 소유자가 다르면 403이다.
             if (!rs.next()) {
                 throw new BusinessException(ErrorCode.CONVERSATION_NOT_FOUND);
-            }
-            if (rs.getLong("user_id") != userId) {
-                throw new BusinessException(ErrorCode.FORBIDDEN);
             }
 
             // 소유권을 확인한 후에만 저장된 대화를 읽는다. JSON 배열의 순서가 대화 순서다.
@@ -173,7 +171,7 @@ public class ConsultationService {
             return new ConversationDetailResponse(
                     rs.getLong("id"), rs.getString("mode"), updatedAt, messages, results
             );
-        }, conversationId);
+        }, conversationId, userId);
     }
 
     // DB의 메시지 JSON에서 상세 화면에 필요한 필드만 읽는다.
