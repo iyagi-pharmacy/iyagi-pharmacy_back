@@ -1,10 +1,13 @@
 package com.iyagi.iyagipharmacy_back.domain.consultation;
 
+import java.io.IOException;
 import com.iyagi.iyagipharmacy_back.domain.user.entity.User;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotNull;
+
 import org.springframework.http.HttpStatus;
-import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.http.MediaType;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -13,15 +16,20 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
 
 @RestController
 @RequestMapping("/api/v1/ai/conversations")
 public class ConsultationController {
 
     private final ConsultationService consultationService;
+    private final ConsultationEventsStreams eventsStreams;
 
-    public ConsultationController(ConsultationService consultationService) {
+    public ConsultationController(
+            ConsultationService consultationService,
+            ConsultationEventsStreams eventsStreams) {
         this.consultationService = consultationService;
+        this.eventsStreams = eventsStreams;
     }
 
     // 상담 생성
@@ -64,6 +72,18 @@ public class ConsultationController {
     ) {
         // 서비스가 소유권 확인과 저장을 마치면 202와 접수 결과를 반환한다.
         return consultationService.acceptMessage(user.getId(), conversationId, request);
+    }
+
+    // 상담방 소유자가 AI 답변을 받을 수 있도록 SSE 연결
+    @GetMapping(value = "/{id}/events", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    public SseEmitter subscribe(
+            @AuthenticationPrincipal User user,
+            @PathVariable("id") long conversationId
+    ) throws IOException {
+        // 소유권을 통과한 요청만 이 상담방의 구독자 목록에 등록한다.
+        consultationService.requireOwner(user.getId(), conversationId);
+
+        return eventsStreams.open(conversationId);
     }
 
     public enum Mode {

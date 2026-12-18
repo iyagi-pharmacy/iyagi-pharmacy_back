@@ -4,6 +4,8 @@ import java.sql.PreparedStatement;
 import java.sql.Statement;
 import java.util.Objects;
 import java.util.Map;
+
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.support.GeneratedKeyHolder;
 import org.springframework.stereotype.Service;
@@ -12,12 +14,14 @@ import org.springframework.jdbc.core.RowMapper;
 import com.iyagi.iyagipharmacy_back.global.exception.BusinessException;
 import com.iyagi.iyagipharmacy_back.global.exception.ErrorCode;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeParseException;
 import java.util.List;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
+
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 
@@ -26,10 +30,16 @@ public class ConsultationService {
 
     private final JdbcTemplate jdbc;
     private final ObjectMapper objectMapper;
+    private final ApplicationEventPublisher eventPublisher;
 
-    public ConsultationService(JdbcTemplate jdbc, ObjectMapper objectMapper) {
+    public ConsultationService(
+            JdbcTemplate jdbc,
+            ObjectMapper objectMapper,
+            ApplicationEventPublisher eventPublisher
+    ) {
         this.jdbc = jdbc;
         this.objectMapper = objectMapper;
+        this.eventPublisher = eventPublisher;
     }
 
     // 상담 생성
@@ -64,10 +74,10 @@ public class ConsultationService {
     public ConversationListResponse list(long userId, String cursor) {
         // 로그인한 사용자의 상담만 조회
         String sql = """
-            SELECT id, mode, updated_at
-            FROM ai_conversations
-            WHERE user_id = ?
-            """;
+                SELECT id, mode, updated_at
+                FROM ai_conversations
+                WHERE user_id = ?
+                """;
 
         // 최근 갱신된 상담부터 조회하고, 갱신 시각이 같으면 ID가 큰 상담을 먼저 반환한다.
         String orderAndLimit = " ORDER BY updated_at DESC, id DESC LIMIT ?";
@@ -90,8 +100,8 @@ public class ConsultationService {
             Cursor after = parseCursor(cursor);
             // 이전 페이지의 마지막 상담보다 오래됐거나, 같은 시각이면서 ID가 작은 상담부터 이어서 조회한다.
             String afterCondition = """
-                 AND (updated_at < ? OR (updated_at = ? AND id < ?))
-                """;
+                     AND (updated_at < ? OR (updated_at = ? AND id < ?))
+                    """;
             rows = jdbc.query(sql + afterCondition + orderAndLimit, mapper,
                     userId, after.updatedAt(), after.updatedAt(), after.id(), PAGE_SIZE + 1);
         }
@@ -118,10 +128,10 @@ public class ConsultationService {
 
         // 상담방 ID와 로그인 사용자 ID가 모두 일치하는 행만 조회한다.
         String sql = """
-            SELECT id, mode, updated_at, messages
-            FROM ai_conversations
-            WHERE id = ? AND user_id = ?
-        """;
+                    SELECT id, mode, updated_at, messages
+                    FROM ai_conversations
+                    WHERE id = ? AND user_id = ?
+                """;
 
         return jdbc.query(sql, rs -> {
             // 조회된 행이 없으면 404, 행은 있지만 소유자가 다르면 403이다.
@@ -132,7 +142,8 @@ public class ConsultationService {
             // 소유권을 확인한 후에만 저장된 대화를 읽는다. JSON 배열의 순서가 대화 순서다.
             List<StoredMessage> history = objectMapper.readValue(
                     rs.getString("messages"),
-                    new TypeReference<List<StoredMessage>>() {}
+                    new TypeReference<List<StoredMessage>>() {
+                    }
             );
 
             var messages = new ArrayList<ConversationDetailResponse.Message>();
@@ -184,10 +195,12 @@ public class ConsultationService {
             OffsetDateTime createdAt,
             List<StoredAttachment> attachments,
             List<StoredResult> results
-    ) {}
+    ) {
+    }
 
     @JsonIgnoreProperties(ignoreUnknown = true)
-    private record StoredAttachment(String fileName) {}
+    private record StoredAttachment(String fileName) {
+    }
 
     @JsonIgnoreProperties(ignoreUnknown = true)
     private record StoredResult(
@@ -195,9 +208,11 @@ public class ConsultationService {
             String description,
             String sourceName,
             String sourceUrl
-    ) {}
+    ) {
+    }
 
-    private record Cursor(LocalDateTime updatedAt, long id) {}
+    private record Cursor(LocalDateTime updatedAt, long id) {
+    }
 
     private Cursor parseCursor(String value) {
         String[] parts = value.split("_", -1);
@@ -242,7 +257,7 @@ public class ConsultationService {
 
     // 사용자 메시지 저장
     @Transactional
-    public ConsultationMessageResponse acceptMessage (
+    public ConsultationMessageResponse acceptMessage(
             long userId,
             long conversationId,
             ConsultationMessageRequest request
@@ -261,7 +276,8 @@ public class ConsultationService {
         // 기존 JSON의 필드를 보존하면서 배열 끝에 새 메시지만 추가한다.
         List<Map<String, Object>> history = objectMapper.readValue(
                 historyJson,
-                new TypeReference<List<Map<String, Object>>>() {}
+                new TypeReference<List<Map<String, Object>>>() {
+                }
         );
 
         long lastMessageId = history.stream()
@@ -303,6 +319,12 @@ public class ConsultationService {
 
         var message = new ConsultationMessageResponse.Message(
                 messageId, "USER", request.text(), createdAt
+        );
+
+        // 현재 트랜잭션에 질문 접수 이벤트를 등록한다.
+        // 실제 SSE 전송은 이 메서드의 DB 변경이 커밋된 뒤 시작한다.
+        eventPublisher.publishEvent(
+                new ConsultationReplyWorker.MessageAccepted(conversationId, jobId)
         );
 
         return new ConsultationMessageResponse(jobId, message);

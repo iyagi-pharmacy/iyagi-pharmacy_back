@@ -8,11 +8,14 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.test.web.servlet.MockMvc;
 
+import static org.assertj.core.api.InstanceOfAssertFactories.stream;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.request;
 import org.springframework.security.test.context.support.WithMockUser;
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -454,6 +457,59 @@ class ConsultationApiTests {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.messages[0].messageId").value(messageId))
                 .andExpect(jsonPath("$.messages[0].role").value("USER"))
-                .andExpect(jsonPath("$.messages[0].text").value("약 정보가 궁금해요."));    }
+                .andExpect(jsonPath("$.messages[0].text").value("약 정보가 궁금해요."));
+    }
 
+    // 상담방 소유자가 SSE 구독을 요청하면 200 응답과 함께 비동기 스트림이 열리는지 확인
+    @Test
+    @Transactional
+    void ownerCanSubscribeToConversationEvents() throws Exception {
+        Cookie owner = consumerSession("sse-owner");
+        long conversationId = createConversation(owner);
+
+        mvc.perform(get("/api/v1/ai/conversations/" + conversationId + "/events")
+                    .cookie(owner)
+                    .accept(MediaType.TEXT_EVENT_STREAM))
+                .andExpect(status().isOk())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.TEXT_EVENT_STREAM))
+                // SSE는 연결을 열어 둔 채 이후 이벤트를 보내므로 비동기 처리가 시작돼야 한다.
+                .andExpect(request().asyncStarted());
+    }
+
+    // 다른 소비자가 같은 상담방의 SSE 구독을 요청하면 스트림을 열기 전에 403으로 거부하는지 확인
+    @Test
+    @Transactional
+    void otherConsumerCannotSubscribeToConversationEvents() throws Exception {
+        Cookie owner = consumerSession("sse-room-owner");
+        Cookie other = consumerSession("sse-room-other");
+        long conversationId = createConversation(owner);
+
+        // A가 만든 방의 URL로 요청하되 로그인 쿠키는 B의 것을 사용한다.
+        // A가 만든 방의 URL로 요청하되 로그인 쿠키는 B의 것을 사용한다.
+        mvc.perform(get("/api/v1/ai/conversations/" + conversationId + "/events")
+                        .cookie(other)
+                        .accept(MediaType.TEXT_EVENT_STREAM, MediaType.APPLICATION_JSON))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("FORBIDDEN"))
+                // 권한 검사는 스트림을 열기 전에 끝나야 한다.
+                .andExpect(request().asyncNotStarted());
+
+    }
+
+    // 같은 상담방의 여러 연결을 모두 보관하고, 방별로 해당 방의 연결만 조회하는지 확인
+    @Test
+    void keepsSubscribersSeparateByConversation() throws Exception {
+        var streams = new ConsultationEventsStreams();
+
+        // 한 사용자가 7번 상담방을 두개의 탭에서 열고, 8번 상담방도 별도로 연 상황을 만든다.
+        var firstTab = streams.open(7L);
+        var secondTab = streams.open(7L);
+        var otherRoom = streams.open(8L);
+
+        assertThat(streams.subscribers(7L))
+                .containsExactlyInAnyOrder(firstTab, secondTab); // 7번 상담방에는 두 개의 탭에 연결만 있어야 한다.
+        assertThat(streams.subscribers(8L)).containsExactly(otherRoom); // 8번 방을 조회했을 떄 7번 방의 연결이 섞이지 않아야 한다.
+        assertThat(streams.subscribers(9L)).isEmpty(); // 아무도 구독하지 않은 9번 방은 빈 목록을 반환해야 한다.
+    }
 }
+
