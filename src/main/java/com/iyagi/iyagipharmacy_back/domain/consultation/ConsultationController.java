@@ -10,6 +10,8 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 
 @RestController
 @RequestMapping("/api/v1/ai/conversations")
@@ -30,6 +32,15 @@ public class ConsultationController {
     ) {
         long id = consultationService.create(user.getId(), request.mode().name());
         return new CreateResponse(id);
+    }
+
+    // 상담 조회
+    @GetMapping
+    public ConversationListResponse list(
+            @AuthenticationPrincipal User user,
+            @RequestParam(name = "cursor", required = false) String cursor
+    ) {
+        return consultationService.list(user.getId(), cursor);
     }
 
     public enum Mode {
