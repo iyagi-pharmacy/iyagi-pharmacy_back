@@ -64,6 +64,9 @@ public class SecurityConfig {
                         .permitAll()
                         // 약국 관리 API에는 약국 담당자 역할을 요구한다. 개별 자원 소속 검사는 해당 API에서 수행한다.
                         .requestMatchers("/api/staff/**").hasRole("PHARMACY_STAFF")
+                        // 상담 API에 소비자 권한을 지정한다.
+                        .requestMatchers("/api/v1/ai/conversations", "/api/v1/ai/conversations/*")// 상담방 생성과 목록 조회, 상세 조회
+                        .hasRole("CONSUMER")
                         .anyRequest().authenticated())
                 .addFilterBefore(new SessionAuthenticationFilter(sessions), UsernamePasswordAuthenticationFilter.class)
                 // 소셜 가입은 폼에 발급한 세션별 일회용 헤더를 별도로 검증한다.
