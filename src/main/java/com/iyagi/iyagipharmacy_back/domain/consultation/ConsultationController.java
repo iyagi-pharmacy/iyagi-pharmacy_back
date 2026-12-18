@@ -54,6 +54,18 @@ public class ConsultationController {
         return consultationService.detail(user.getId(), conversationId);
     }
 
+    // 메시지 접수
+    @PostMapping("/{id}/messages")
+    @ResponseStatus(HttpStatus.ACCEPTED)
+    public ConsultationMessageResponse acceptMessage(
+            @AuthenticationPrincipal User user,
+            @PathVariable("id") long conversationId,
+            @Valid @RequestBody ConsultationMessageRequest request
+    ) {
+        // 서비스가 소유권 확인과 저장을 마치면 202와 접수 결과를 반환한다.
+        return consultationService.acceptMessage(user.getId(), conversationId, request);
+    }
+
     public enum Mode {
         SYMPTOM
     }

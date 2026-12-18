@@ -245,6 +245,57 @@ class ConsultationApiTests {
         mvc.perform(get(url + "/1"))
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.code").value("FORBIDDEN"));
+
+        // 유효한 CSRF 토큰을 보내야 403의 원인이 소비자 역할 검사인지 확인할 수 있다.
+        mvc.perform(post(url + "/1/messages")
+                .with(csrf())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                        {
+                            "mode": "SYMPTOM",
+                            "text": "약 정보가 궁금해요.",
+                            "clientMessageId": "ai-msg-demo-01"
+                        }
+                        """))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("FORBIDDEN"));
+
+        // 약국 담당자의 요청은 SSE 연결을 열거나 상담방을 조회하기 전에 거절되어야 한다.
+        mvc.perform(get(url + "/1/events")
+                    .accept(MediaType.TEXT_EVENT_STREAM))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("FORBIDDEN"));
+    }
+
+    @Test
+    @Transactional
+    void rejectsMessageFromAnotherConsumerWithoutSavingIt() throws Exception {
+        // A와 B 모두 소비자로 로그인하고, 상담방은 A의 세션으로 만든다.
+        Cookie owner = consumerSession("msg-owner");
+        Cookie other = consumerSession("msg-other");
+        long conversationId = createConversation(owner);
+        String roomUrl = "/api/v1/ai/conversations/" + conversationId;
+
+        // 유효한 본문과 CSRF 토큰을 보내고, 요청자만 B로 바꾼다.
+        mvc.perform(post(roomUrl + "/messages")
+                .cookie(other)
+                .with(csrf())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                        {
+                            "mode": "SYMPTOM",
+                            "text": "약 정보가 궁금해요.",
+                            "clientMessageId": "other-user-msg-01"
+                        }
+                        """))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("FORBIDDEN"));
+
+        // 소유자 A가 다시 열었을 때, 거절된 B의 메시지가 이력에 없어야 한다.
+        mvc.perform(get(roomUrl).cookie(owner))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.messages").isArray())
+                .andExpect(jsonPath("$.messages").isEmpty());
     }
 
     // 테스트 7: 갱신 시각이 같은 상담 21개가 두 페이지에 중복 및 누락 없이 나오는지 검증
@@ -363,4 +414,46 @@ class ConsultationApiTests {
                 "private/consultations/sample.png"
         );
     }
+
+    // 접수 응답에 담긴 messageId와 상세 조회에서 읽은 messageId가 같은지 검사
+    @Test
+    @Transactional
+    void ownerSendsMessageAndReadsItFromHistory() throws Exception {
+        Cookie owner = consumerSession("msg-success");
+        long conversationId = createConversation(owner);
+        String roomUrl = "/api/v1/ai/conversations/" + conversationId;
+
+        // 상담방을 만든 소비자의 세션으로 첫 질문을 보낸다.
+        var response = mvc.perform(post(roomUrl + "/messages")
+                    .cookie(owner)
+                    .with(csrf())
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content("""
+                        {
+                            "mode": "SYMPTOM",
+                            "text": "약 정보가 궁금해요.",
+                            "clientMessageId": "owner-msg-01"
+                        }
+                        """))
+                .andExpect(status().isAccepted())
+                .andExpect(jsonPath("$.jobId").isNumber())
+                .andExpect(jsonPath("$.message.messageId").isNumber())
+                .andExpect(jsonPath("$.message.role").value("USER"))
+                .andExpect(jsonPath("$.message.text").value("약 정보가 궁금해요."))
+                .andExpect(jsonPath("$.message.createdAt").isString())
+                .andReturn().getResponse();
+
+        // 서버가 발급한 ID를 사용해야 테스트 DB의 번호에 의존하지 않는다.
+        long messageId = objectMapper.readTree(response.getContentAsByteArray())
+                .required("message")
+                .required("messageId")
+                .asLong();
+
+        // 별도의 상세 조회 요청으로 방금 접수한 질문이 이력에 들어갔는지 확인한다.
+        mvc.perform(get(roomUrl).cookie(owner))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.messages[0].messageId").value(messageId))
+                .andExpect(jsonPath("$.messages[0].role").value("USER"))
+                .andExpect(jsonPath("$.messages[0].text").value("약 정보가 궁금해요."));    }
+
 }

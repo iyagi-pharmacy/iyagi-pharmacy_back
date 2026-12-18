@@ -3,6 +3,7 @@ package com.iyagi.iyagipharmacy_back.domain.consultation;
 import java.sql.PreparedStatement;
 import java.sql.Statement;
 import java.util.Objects;
+import java.util.Map;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.support.GeneratedKeyHolder;
 import org.springframework.stereotype.Service;
@@ -214,5 +215,96 @@ public class ConsultationService {
         } catch (DateTimeParseException | NumberFormatException e) {
             throw new BusinessException(ErrorCode.INVALID_INPUT);
         }
+    }
+
+    public void requireOwner(long userId, long conversationId) {
+        if (conversationId <= 0) {
+            throw new BusinessException(ErrorCode.INVALID_INPUT);
+        }
+
+        // 상담방 ID만으로 소유자를 조회해야 '없는 방'과 '다른 사람의 방'을 구분할 수 있다.
+        List<Long> ownerIds = jdbc.queryForList(
+                "SELECT user_id FROM ai_conversations WHERE id = ?",
+                Long.class,
+                conversationId
+        );
+
+        // id는 기본키이므로 조회 결과는 0건 또는 1건이다.
+        if (ownerIds.isEmpty()) {
+            throw new BusinessException(ErrorCode.CONVERSATION_NOT_FOUND);
+        }
+
+        // userId에는 컨트롤러가 로그인 세션에서 꺼낸 사용자 ID를 전달한다.
+        if (ownerIds.getFirst() != userId) {
+            throw new BusinessException(ErrorCode.FORBIDDEN);
+        }
+    }
+
+    // 사용자 메시지 저장
+    @Transactional
+    public ConsultationMessageResponse acceptMessage (
+            long userId,
+            long conversationId,
+            ConsultationMessageRequest request
+    ) {
+        // 저장 경로 자체에서 권한을 확인한다. 타인의 요청이면 DB를 수정하기 전에 종료한다.
+        requireOwner(userId, conversationId);
+
+        String historyJson = jdbc.queryForObject("""
+                SELECT messages
+                FROM ai_conversations
+                WHERE id = ? AND user_id = ?
+                FOR UPDATE
+                """, String.class, conversationId, userId);
+
+        // 상세 조회용 DTO로 다시 저장하면 DTO에 없는 과거 첨부・카드 필드가 유실될 수 있다.
+        // 기존 JSON의 필드를 보존하면서 배열 끝에 새 메시지만 추가한다.
+        List<Map<String, Object>> history = objectMapper.readValue(
+                historyJson,
+                new TypeReference<List<Map<String, Object>>>() {}
+        );
+
+        long lastMessageId = history.stream()
+                .mapToLong(entry -> ((Number) entry.get("messageId")).longValue())
+                .max()
+                .orElse(0L);
+
+        long messageId = lastMessageId + 1;
+
+        // 상담방 안에서 질문 메시지 ID를 해당 질문의 작업 ID로도 사용한다.
+        long jobId = messageId;
+        OffsetDateTime createdAt = OffsetDateTime.now(DB_ZONE);
+
+        history.add(Map.of(
+                "messageId", messageId,
+                "jobId", jobId,
+                "role", "USER",
+                "mode", request.mode().name(),
+                "text", request.text(),
+                "clientMessageId", request.clientMessageId(),
+                "createdAt", createdAt.toString()
+        ));
+
+        String updatedHistory = objectMapper.writeValueAsString(history);
+
+        jdbc.update(connection -> {
+            // 테스트 DB인 H2에서는 문자열 파라미터를 JSON 배열로 저장할 때 FORMAT JSON을 쓴다.
+            // 실제 MySQL에서는 JSON 컬럼이 전달받은 JSON 문자열을 파싱한다.
+            boolean h2 = "H2".equals(connection.getMetaData().getDatabaseProductName());
+            String sql = h2
+                    ? "UPDATE ai_conversations SET messages = ? FORMAT JSON, updated_at = CURRENT_TIMESTAMP WHERE id = ?"
+                    : "UPDATE ai_conversations SET messages = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?";
+
+            PreparedStatement statement = connection.prepareStatement(sql);
+            statement.setString(1, updatedHistory);
+            statement.setLong(2, conversationId);
+            return statement;
+        });
+
+        var message = new ConsultationMessageResponse.Message(
+                messageId, "USER", request.text(), createdAt
+        );
+
+        return new ConsultationMessageResponse(jobId, message);
     }
 }
