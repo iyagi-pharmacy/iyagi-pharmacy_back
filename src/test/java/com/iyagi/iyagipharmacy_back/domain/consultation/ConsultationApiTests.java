@@ -1,5 +1,6 @@
 package com.iyagi.iyagipharmacy_back.domain.consultation;
 
+import java.time.Duration;
 import java.util.ArrayList;
 
 import org.junit.jupiter.api.Test;
@@ -8,7 +9,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.test.web.servlet.MockMvc;
 
-import static org.assertj.core.api.InstanceOfAssertFactories.stream;
+import static org.awaitility.Awaitility.await;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -50,6 +51,7 @@ class ConsultationApiTests {
     @Autowired LoginSessionService sessions;
     @Autowired JdbcTemplate jdbc;
     @Autowired ObjectMapper objectMapper;
+    @Autowired ConsultationService consultationService;
 
     @BeforeEach
     void prepareConversationTable() {
@@ -510,6 +512,119 @@ class ConsultationApiTests {
                 .containsExactlyInAnyOrder(firstTab, secondTab); // 7번 상담방에는 두 개의 탭에 연결만 있어야 한다.
         assertThat(streams.subscribers(8L)).containsExactly(otherRoom); // 8번 방을 조회했을 떄 7번 방의 연결이 섞이지 않아야 한다.
         assertThat(streams.subscribers(9L)).isEmpty(); // 아무도 구독하지 않은 9번 방은 빈 목록을 반환해야 한다.
+    }
+
+    // 질문을 접수한 뒤 상담 상세를 다시 조회하면, 전송한 두 조각이 하나의 최종 답변으로 복원되는지 확인한다.
+    @Test
+    void restoresFinalAssistantReplyFromConversationDetail() throws Exception {
+        Cookie owner = consumerSession("reply-history");
+        long conversationId = createConversation(owner);
+        String roomUrl = "/api/v1/ai/conversations/" + conversationId;
+
+        // 실제 사용자와 같은 경로로 질문을 보낸다. 202는 질문 접수가 끝났다는 뜻이다.
+        mvc.perform(post(roomUrl + "/messages")
+                        .cookie(owner)
+                        .with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                            {
+                              "mode": "SYMPTOM",
+                              "text": "저장된 답변을 다시 보고 싶어요.",
+                              "clientMessageId": "reply-history-01"
+                            }
+                            """))
+                .andExpect(status().isAccepted());
+
+        String expectedReply = "질문을 받았어요. 상담 답변 전송을 확인하는 테스트 메시지예요.";
+
+        // 답변은 별도 스레드에서 저장하므로, 최대 5초 동안 상세 API를 다시 조회한다.
+        // 기대한 답변이 보이면 5초를 채우지 않고 바로 통과한다.
+        await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> {
+            mvc.perform(get(roomUrl).cookie(owner))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.messages.length()").value(2))
+                    .andExpect(jsonPath("$.messages[0].role").value("USER"))
+                    .andExpect(jsonPath("$.messages[1].role").value("ASSISTANT"))
+                    .andExpect(jsonPath("$.messages[1].text").value(expectedReply));
+        });
+    }
+
+    // 같은 작업의 최종 답변을 두 번 저장해도 첫 답변 한 건만 이력에 남는지 확인한다.
+    @Test
+    @Transactional
+    void savesFinalReplyOnlyOnceForSameJob() throws Exception {
+        Cookie owner = consumerSession("reply-duplicate");
+        long conversationId = createConversation(owner);
+        String roomUrl = "/api/v1/ai/conversations/" + conversationId;
+
+        // 질문은 한 번만 접수하고, 서버가 실제로 발급한 jobId를 사용한다.
+        var response = mvc.perform(post(roomUrl + "/messages")
+                        .cookie(owner)
+                        .with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                            {
+                              "mode": "SYMPTOM",
+                              "text": "질문 하나를 보냅니다.",
+                              "clientMessageId": "duplicate-reply-01"
+                            }
+                            """))
+                .andExpect(status().isAccepted())
+                .andReturn().getResponse();
+
+        long jobId = objectMapper.readTree(response.getContentAsByteArray())
+                .required("jobId").asLong();
+
+        // 두 번째에 다른 문구를 전달해 중복 추가뿐 아니라 기존 답변을 덮어쓰는 경우도 잡는다.
+        assertThat(consultationService.saveFinalReply(conversationId, jobId, "첫 번째 답변"))
+                .isTrue();
+        assertThat(consultationService.saveFinalReply(conversationId, jobId, "재시도 답변"))
+                .isFalse();
+
+        // 상세 이력에는 사용자 질문 한 건과 처음 저장한 AI 답변 한 건만 있어야 한다.
+        mvc.perform(get(roomUrl).cookie(owner))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.messages.length()").value(2))
+                .andExpect(jsonPath("$.messages[0].role").value("USER"))
+                .andExpect(jsonPath("$.messages[1].role").value("ASSISTANT"))
+                .andExpect(jsonPath("$.messages[1].text").value("첫 번째 답변"));
+    }
+
+    // 첫 호출이 저장한 replyStarted를 다음 트랜잭션이 읽어 같은 작업의 재시작을 막는지 확인한다.
+    @Test
+    void rejectsSecondStartAfterReplyStartedIsCommitted() throws Exception {
+        Cookie owner = consumerSession("reply-start");
+        long conversationId = createConversation(owner);
+        long jobId = 1L;
+
+        // 메시지 POST를 호출하면 비동기 워커가 먼저 작업을 시작할 수 있다.
+        // 테스트가 첫 호출을 직접 실행하도록, 시작 전 USER 메시지 한 건만 H2에 준비한다.
+        String history = """
+            [{
+              "messageId": 1,
+              "jobId": 1,
+              "role": "USER",
+              "text": "질문입니다.",
+              "createdAt": "2026-12-19T09:00:00+09:00"
+            }]
+            """;
+        jdbc.update("UPDATE ai_conversations SET messages = ? FORMAT JSON WHERE id = ?",
+                history, conversationId);
+
+        // 첫 호출은 작업을 시작하고, 서비스 메서드가 반환될 때 변경이 커밋된다.
+        assertThat(consultationService.tryStartReply(conversationId, jobId)).isTrue();
+
+        // 별도 DB 조회로 해당 USER 메시지에 실제 boolean 값 true가 저장됐는지 확인한다.
+        String savedHistory = jdbc.queryForObject(
+                "SELECT messages FROM ai_conversations WHERE id = ?",
+                String.class, conversationId);
+        var question = objectMapper.readTree(savedHistory).get(0);
+        assertThat(question.required("role").asString()).isEqualTo("USER");
+        assertThat(question.required("replyStarted").isBoolean()).isTrue();
+        assertThat(question.required("replyStarted").asBoolean()).isTrue();
+
+        // ASSISTANT 답변이 아직 없는 상태에서도, 저장된 시작 표시만으로 중복 실행을 거절한다.
+        assertThat(consultationService.tryStartReply(conversationId, jobId)).isFalse();
     }
 }
 

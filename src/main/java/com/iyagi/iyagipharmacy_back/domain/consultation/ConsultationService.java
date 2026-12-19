@@ -301,21 +301,7 @@ public class ConsultationService {
                 "createdAt", createdAt.toString()
         ));
 
-        String updatedHistory = objectMapper.writeValueAsString(history);
-
-        jdbc.update(connection -> {
-            // 테스트 DB인 H2에서는 문자열 파라미터를 JSON 배열로 저장할 때 FORMAT JSON을 쓴다.
-            // 실제 MySQL에서는 JSON 컬럼이 전달받은 JSON 문자열을 파싱한다.
-            boolean h2 = "H2".equals(connection.getMetaData().getDatabaseProductName());
-            String sql = h2
-                    ? "UPDATE ai_conversations SET messages = ? FORMAT JSON, updated_at = CURRENT_TIMESTAMP WHERE id = ?"
-                    : "UPDATE ai_conversations SET messages = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?";
-
-            PreparedStatement statement = connection.prepareStatement(sql);
-            statement.setString(1, updatedHistory);
-            statement.setLong(2, conversationId);
-            return statement;
-        });
+        saveHistory(conversationId, history);
 
         var message = new ConsultationMessageResponse.Message(
                 messageId, "USER", request.text(), createdAt
@@ -328,5 +314,113 @@ public class ConsultationService {
         );
 
         return new ConsultationMessageResponse(jobId, message);
+    }
+
+    // 같은 상담방의 같은 질문은 한 워커만 처리를 시작할 수 있다.
+    @Transactional
+    public boolean tryStartReply(long conversationId, long jobId) {
+        String historyJson = jdbc.queryForObject("""
+            SELECT messages
+            FROM ai_conversations
+            WHERE id = ?
+            FOR UPDATE
+            """, String.class, conversationId);
+
+        List<Map<String, Object>> history = objectMapper.readValue(
+                historyJson,
+                new TypeReference<List<Map<String, Object>>>() {}
+        );
+
+        Map<String, Object> question = null;
+
+        for (Map<String, Object> entry : history) {
+            // 과거 메시지에는 jobId가 없을 수 있다.
+            if (!(entry.get("jobId") instanceof Number id) || id.longValue() != jobId) {
+                continue;
+            }
+
+            // 이전 버전에서 이미 답변을 저장한 질문도 다시 실행하지 않는다.
+            if ("ASSISTANT".equals(entry.get("role"))) {
+                return false;
+            }
+
+            if ("USER".equals(entry.get("role"))) {
+                question = entry;
+            }
+        }
+
+        if (question == null || Boolean.TRUE.equals(question.get("replyStarted"))) {
+            return false;
+        }
+
+        // 행 잠금을 잡은 상태에서 표시를 저장한다.
+        // 동시에 다른 워커가 들어오더라도 이 트랜잭션이 끝난 뒤 true를 읽게 된다.
+        question.put("replyStarted", true);
+        saveHistory(conversationId, history);
+        return true;
+    }
+
+    // 해당 질문의 최종 답변을 처음 저장했으면 true, 이미 저장돼 있으면 false를 반환한다.
+    @Transactional
+    public boolean saveFinalReply(long conversationId, long jobId, String text) {
+        String historyJson = jdbc.queryForObject("""
+            SELECT messages
+            FROM ai_conversations
+            WHERE id = ?
+            FOR UPDATE
+            """, String.class, conversationId);
+
+        List<Map<String, Object>> history = objectMapper.readValue(
+                historyJson,
+                new TypeReference<List<Map<String, Object>>>() {}
+        );
+
+        // USER 메시지에도 같은 jobId가 있으므로 ASSISTANT 역할까지 함께 비교한다.
+        // 기존 이력 중 jobId가 없는 메시지도 읽을 수 있게 Number 여부를 먼저 확인한다.
+        boolean alreadySaved = history.stream().anyMatch(entry ->
+                "ASSISTANT".equals(entry.get("role"))
+                        && entry.get("jobId") instanceof Number storedJobId
+                        && storedJobId.longValue() == jobId
+        );
+
+        if (alreadySaved) {
+            return false;
+        }
+
+        // 답변은 질문과 jobId를 공유하지만, 독립된 메시지이므로 새 messageId를 부여한다.
+        long nextMessageId = history.stream()
+                .mapToLong(entry -> ((Number) entry.get("messageId")).longValue())
+                .max()
+                .orElse(0L) + 1;
+
+        history.add(Map.of(
+                "messageId", nextMessageId,
+                "jobId", jobId,
+                "role", "ASSISTANT",
+                "text", text,
+                "createdAt", OffsetDateTime.now(DB_ZONE).toString(),
+                "results", List.of()
+        ));
+
+        saveHistory(conversationId, history);
+        return true;
+    }
+
+    // 수정된 대화 이력과 상담방 갱신 시각을 함께 저장한다.
+    private void saveHistory(long conversationId, List<Map<String, Object>> history) {
+        String updatedHistory = objectMapper.writeValueAsString(history);
+
+        jdbc.update(connection -> {
+            // H2에서는 JSON 문자열을 배열로 저장하기 위해 FORMAT JSON을 사용한다.
+            boolean h2 = "H2".equals(connection.getMetaData().getDatabaseProductName());
+            String sql = h2
+                    ? "UPDATE ai_conversations SET messages = ? FORMAT JSON, updated_at = CURRENT_TIMESTAMP WHERE id = ?"
+                    : "UPDATE ai_conversations SET messages = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?";
+
+            PreparedStatement statement = connection.prepareStatement(sql);
+            statement.setString(1, updatedHistory);
+            statement.setLong(2, conversationId);
+            return statement;
+        });
     }
 }
