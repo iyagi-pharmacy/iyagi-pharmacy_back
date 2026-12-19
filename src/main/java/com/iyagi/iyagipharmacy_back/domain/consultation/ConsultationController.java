@@ -2,6 +2,7 @@ package com.iyagi.iyagipharmacy_back.domain.consultation;
 
 import java.io.IOException;
 import com.iyagi.iyagipharmacy_back.domain.user.entity.User;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotNull;
 
@@ -74,16 +75,23 @@ public class ConsultationController {
         return consultationService.acceptMessage(user.getId(), conversationId, request);
     }
 
-    // 상담방 소유자가 AI 답변을 받을 수 있도록 SSE 연결
     @GetMapping(value = "/{id}/events", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public SseEmitter subscribe(
             @AuthenticationPrincipal User user,
-            @PathVariable("id") long conversationId
+            @PathVariable("id") long conversationId,
+            HttpServletRequest request
     ) throws IOException {
-        // 소유권을 통과한 요청만 이 상담방의 구독자 목록에 등록한다.
         consultationService.requireOwner(user.getId(), conversationId);
 
-        return eventsStreams.open(conversationId);
+        SseEmitter emitter = eventsStreams.open(conversationId);
+
+        // 반환 직후 MVC가 첫 주석을 쓰다가 실패해도, 바로 이 연결을 찾아 지울 수 있다.
+        request.setAttribute(
+                ConsultationStreamExceptionResolver.CLEANUP_ATTRIBUTE,
+                (Runnable) () -> eventsStreams.remove(conversationId, emitter)
+        );
+
+        return emitter;
     }
 
     public enum Mode {

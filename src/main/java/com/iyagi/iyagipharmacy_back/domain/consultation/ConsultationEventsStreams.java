@@ -58,7 +58,7 @@ public class ConsultationEventsStreams {
     }
 
     // 같은 방의 다른 탭이나 재접속으로 생긴 새 연결을 유지한다.
-    private synchronized void remove(long conversationId, SseEmitter emitter) {
+    synchronized void remove(long conversationId, SseEmitter emitter) {
         Set<SseEmitter> streams = streamsByConversation.get(conversationId);
         if(streams == null) {
             return;
