@@ -40,15 +40,14 @@ public class ConsultationReplyWorker {
     private void sendTestReply(MessageAccepted event) {
         long roomId = event.conversationId();
         long jobId = event.jobId();
-
-        // 이미 처리한 질문이면 delta, result, done, error 모두 다시 보내지 않는다.
-        if (!consultationService.tryStartReply(roomId, jobId)) {
-            return;
-        }
-
         boolean saved;
 
         try {
+            // 이미 처리한 질문이면 delta, result, done, error 모두 다시 보내지 않는다.
+            if (!consultationService.tryStartReply(roomId, jobId)) {
+                return;
+            }
+
             List<String> chunks = List.of(
                     "질문을 받았어요. ",
                     "상담 답변 전송을 확인하는 테스트 메시지예요."

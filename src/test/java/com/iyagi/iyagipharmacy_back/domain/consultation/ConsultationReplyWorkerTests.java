@@ -89,4 +89,28 @@ class ConsultationReplyWorkerTests {
         verify(service, times(1)).saveFinalReply(eq(7L), eq(3L), anyString());
         verify(streams, never()).send(7L, "done", Map.of("jobId", 3L));
     }
+
+    // 작업 시작 확인에서 DB 예외가 발생하면 error만 보내고 답변 저장은 시도하지 않는다.
+    @Test
+    void sendsOnlyErrorWhenStartingReplyFails() {
+        var streams = mock(ConsultationEventsStreams.class);
+        var service = mock(ConsultationService.class);
+        var worker = new ConsultationReplyWorker(streams, Runnable::run, service);
+        var event = new ConsultationReplyWorker.MessageAccepted(7L, 3L);
+
+        when(service.tryStartReply(7L, 3L))
+                .thenThrow(new DataAccessResourceFailureException("작업 시작 확인 실패"));
+
+        worker.onMessageAccepted(event);
+
+        verify(streams).send(7L, "error", Map.of(
+                "jobId", 3L,
+                "code", "AI_JOB_FAILED",
+                "message", "요청을 처리하지 못했습니다."
+        ));
+
+        // 시작 단계에서 실패했으므로 delta, result, done도 전송되지 않아야 한다.
+        verifyNoMoreInteractions(streams);
+        verify(service, never()).saveFinalReply(eq(7L), eq(3L), anyString());
+    }
 }
