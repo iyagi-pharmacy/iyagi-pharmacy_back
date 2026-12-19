@@ -626,5 +626,79 @@ class ConsultationApiTests {
         // ASSISTANT 답변이 아직 없는 상태에서도, 저장된 시작 표시만으로 중복 실행을 거절한다.
         assertThat(consultationService.tryStartReply(conversationId, jobId)).isFalse();
     }
+
+    // 로그인 쿠키가 없으면 메시지 전송과 SSE 구독 모두 401로 거절한다.
+    @Test
+    void rejectsAnonymousMessageAndEventRequests() throws Exception {
+        String roomUrl = "/api/v1/ai/conversations/1";
+
+        // 유효한 CSRF 토큰을 넣어 로그인 쿠키 누락만 검사한다.
+        mvc.perform(post(roomUrl + "/messages")
+                        .with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                            {"mode":"SYMPTOM","text":"첫 질문","clientMessageId":"anon-01"}
+                            """))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code").value("UNAUTHENTICATED"));
+
+        mvc.perform(get(roomUrl + "/events")
+                        .accept(MediaType.TEXT_EVENT_STREAM, MediaType.APPLICATION_JSON))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code").value("UNAUTHENTICATED"))
+                .andExpect(request().asyncNotStarted());
+    }
+
+    // 인증된 소비자라도 존재하지 않는 상담방에는 질문을 보내거나 구독할 수 없다.
+    @Test
+    @Transactional
+    void returnsNotFoundForMessageAndEventsInMissingRoom() throws Exception {
+        Cookie owner = consumerSession("missing-room");
+        String roomUrl = "/api/v1/ai/conversations/" + Long.MAX_VALUE;
+
+        // 정상 세션과 본문을 사용해 상담방 조회까지 도달시킨다.
+        mvc.perform(post(roomUrl + "/messages")
+                        .cookie(owner)
+                        .with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                            {"mode":"SYMPTOM","text":"첫 질문","clientMessageId":"missing-01"}
+                            """))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value("CONVERSATION_NOT_FOUND"));
+
+        // HTTP 상태와 업무 오류 코드를 함께 검사해 URL 매핑 누락으로 인한 404도 구분한다.
+        mvc.perform(get(roomUrl + "/events")
+                        .cookie(owner)
+                        .accept(MediaType.TEXT_EVENT_STREAM, MediaType.APPLICATION_JSON))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value("CONVERSATION_NOT_FOUND"))
+                .andExpect(request().asyncNotStarted());
+    }
+
+    // 공백뿐인 질문은 입력 오류로 거절하고 상담 이력을 비워 둔다.
+    @Test
+    @Transactional
+    void rejectsBlankMessageWithoutSavingIt() throws Exception {
+        Cookie owner = consumerSession("blank-message");
+        long conversationId = createConversation(owner);
+        String roomUrl = "/api/v1/ai/conversations/" + conversationId;
+
+        // 나머지 필드는 정상으로 두고 text의 @NotBlank 검증만 확인한다.
+        mvc.perform(post(roomUrl + "/messages")
+                        .cookie(owner)
+                        .with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                            {"mode":"SYMPTOM","text":"   ","clientMessageId":"blank-01"}
+                            """))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("COMMON_001"));
+
+        // 400 응답을 반환했더라도 잘못된 질문이 DB에 남았다면 테스트가 실패해야 한다.
+        mvc.perform(get(roomUrl).cookie(owner))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.messages").isEmpty());
+    }
 }
 
