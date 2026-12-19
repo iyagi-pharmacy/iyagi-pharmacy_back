@@ -646,6 +646,12 @@ class ConsultationApiTests {
                         .accept(MediaType.TEXT_EVENT_STREAM, MediaType.APPLICATION_JSON))
                 .andExpect(status().isUnauthorized())
                 .andExpect(jsonPath("$.code").value("UNAUTHENTICATED"))
+                .andExpect(jsonPath("$.message").isNotEmpty())
+                // 로그인 누락은 특정 입력 필드의 오류가 아니므로 빈 객체를 반환한다.
+                .andExpect(jsonPath("$.fieldErrors").isMap())
+                .andExpect(jsonPath("$.fieldErrors").isEmpty())
+                .andExpect(jsonPath("$.requestId").isString())
+                .andExpect(jsonPath("$.requestId").isNotEmpty())
                 .andExpect(request().asyncNotStarted());
     }
 
@@ -693,7 +699,14 @@ class ConsultationApiTests {
                             {"mode":"SYMPTOM","text":"   ","clientMessageId":"blank-01"}
                             """))
                 .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.code").value("COMMON_001"));
+                .andExpect(jsonPath("$.code").value("COMMON_001"))
+                .andExpect(jsonPath("$.message").isNotEmpty())
+                // 프론트가 text 입력란에 오류를 표시할 수 있도록 필드별 사유를 제공한다.
+                .andExpect(jsonPath("$.fieldErrors.text").isString())
+                .andExpect(jsonPath("$.fieldErrors.text").isNotEmpty())
+                // 오류가 발생한 요청을 식별할 수 있어야 한다.
+                .andExpect(jsonPath("$.requestId").isString())
+                .andExpect(jsonPath("$.requestId").isNotEmpty());
 
         // 400 응답을 반환했더라도 잘못된 질문이 DB에 남았다면 테스트가 실패해야 한다.
         mvc.perform(get(roomUrl).cookie(owner))
