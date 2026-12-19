@@ -1,5 +1,6 @@
 package com.iyagi.iyagipharmacy_back.domain.consultation;
 
+import java.time.Duration;
 import java.util.ArrayList;
 
 import org.junit.jupiter.api.Test;
@@ -8,11 +9,14 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.test.web.servlet.MockMvc;
 
+import static org.awaitility.Awaitility.await;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.request;
 import org.springframework.security.test.context.support.WithMockUser;
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -47,6 +51,7 @@ class ConsultationApiTests {
     @Autowired LoginSessionService sessions;
     @Autowired JdbcTemplate jdbc;
     @Autowired ObjectMapper objectMapper;
+    @Autowired ConsultationService consultationService;
 
     @BeforeEach
     void prepareConversationTable() {
@@ -245,6 +250,57 @@ class ConsultationApiTests {
         mvc.perform(get(url + "/1"))
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.code").value("FORBIDDEN"));
+
+        // 유효한 CSRF 토큰을 보내야 403의 원인이 소비자 역할 검사인지 확인할 수 있다.
+        mvc.perform(post(url + "/1/messages")
+                .with(csrf())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                        {
+                            "mode": "SYMPTOM",
+                            "text": "약 정보가 궁금해요.",
+                            "clientMessageId": "ai-msg-demo-01"
+                        }
+                        """))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("FORBIDDEN"));
+
+        // 약국 담당자의 요청은 SSE 연결을 열거나 상담방을 조회하기 전에 거절되어야 한다.
+        mvc.perform(get(url + "/1/events")
+                    .accept(MediaType.TEXT_EVENT_STREAM))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("FORBIDDEN"));
+    }
+
+    @Test
+    @Transactional
+    void rejectsMessageFromAnotherConsumerWithoutSavingIt() throws Exception {
+        // A와 B 모두 소비자로 로그인하고, 상담방은 A의 세션으로 만든다.
+        Cookie owner = consumerSession("msg-owner");
+        Cookie other = consumerSession("msg-other");
+        long conversationId = createConversation(owner);
+        String roomUrl = "/api/v1/ai/conversations/" + conversationId;
+
+        // 유효한 본문과 CSRF 토큰을 보내고, 요청자만 B로 바꾼다.
+        mvc.perform(post(roomUrl + "/messages")
+                .cookie(other)
+                .with(csrf())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                        {
+                            "mode": "SYMPTOM",
+                            "text": "약 정보가 궁금해요.",
+                            "clientMessageId": "other-user-msg-01"
+                        }
+                        """))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("FORBIDDEN"));
+
+        // 소유자 A가 다시 열었을 때, 거절된 B의 메시지가 이력에 없어야 한다.
+        mvc.perform(get(roomUrl).cookie(owner))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.messages").isArray())
+                .andExpect(jsonPath("$.messages").isEmpty());
     }
 
     // 테스트 7: 갱신 시각이 같은 상담 21개가 두 페이지에 중복 및 누락 없이 나오는지 검증
@@ -363,4 +419,299 @@ class ConsultationApiTests {
                 "private/consultations/sample.png"
         );
     }
+
+    // 접수 응답에 담긴 messageId와 상세 조회에서 읽은 messageId가 같은지 검사
+    @Test
+    @Transactional
+    void ownerSendsMessageAndReadsItFromHistory() throws Exception {
+        Cookie owner = consumerSession("msg-success");
+        long conversationId = createConversation(owner);
+        String roomUrl = "/api/v1/ai/conversations/" + conversationId;
+
+        // 상담방을 만든 소비자의 세션으로 첫 질문을 보낸다.
+        var response = mvc.perform(post(roomUrl + "/messages")
+                    .cookie(owner)
+                    .with(csrf())
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content("""
+                        {
+                            "mode": "SYMPTOM",
+                            "text": "약 정보가 궁금해요.",
+                            "clientMessageId": "owner-msg-01"
+                        }
+                        """))
+                .andExpect(status().isAccepted())
+                .andExpect(jsonPath("$.jobId").isNumber())
+                .andExpect(jsonPath("$.message.messageId").isNumber())
+                .andExpect(jsonPath("$.message.role").value("USER"))
+                .andExpect(jsonPath("$.message.text").value("약 정보가 궁금해요."))
+                .andExpect(jsonPath("$.message.createdAt").isString())
+                .andReturn().getResponse();
+
+        // 서버가 발급한 ID를 사용해야 테스트 DB의 번호에 의존하지 않는다.
+        long messageId = objectMapper.readTree(response.getContentAsByteArray())
+                .required("message")
+                .required("messageId")
+                .asLong();
+
+        // 별도의 상세 조회 요청으로 방금 접수한 질문이 이력에 들어갔는지 확인한다.
+        mvc.perform(get(roomUrl).cookie(owner))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.messages[0].messageId").value(messageId))
+                .andExpect(jsonPath("$.messages[0].role").value("USER"))
+                .andExpect(jsonPath("$.messages[0].text").value("약 정보가 궁금해요."));
+    }
+
+    // 상담방 소유자가 SSE 구독을 요청하면 200 응답과 함께 비동기 스트림이 열리는지 확인
+    @Test
+    @Transactional
+    void ownerCanSubscribeToConversationEvents() throws Exception {
+        Cookie owner = consumerSession("sse-owner");
+        long conversationId = createConversation(owner);
+
+        mvc.perform(get("/api/v1/ai/conversations/" + conversationId + "/events")
+                    .cookie(owner)
+                    .accept(MediaType.TEXT_EVENT_STREAM))
+                .andExpect(status().isOk())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.TEXT_EVENT_STREAM))
+                // SSE는 연결을 열어 둔 채 이후 이벤트를 보내므로 비동기 처리가 시작돼야 한다.
+                .andExpect(request().asyncStarted());
+    }
+
+    // 다른 소비자가 같은 상담방의 SSE 구독을 요청하면 스트림을 열기 전에 403으로 거부하는지 확인
+    @Test
+    @Transactional
+    void otherConsumerCannotSubscribeToConversationEvents() throws Exception {
+        Cookie owner = consumerSession("sse-room-owner");
+        Cookie other = consumerSession("sse-room-other");
+        long conversationId = createConversation(owner);
+
+        // A가 만든 방의 URL로 요청하되 로그인 쿠키는 B의 것을 사용한다.
+        // A가 만든 방의 URL로 요청하되 로그인 쿠키는 B의 것을 사용한다.
+        mvc.perform(get("/api/v1/ai/conversations/" + conversationId + "/events")
+                        .cookie(other)
+                        .accept(MediaType.TEXT_EVENT_STREAM, MediaType.APPLICATION_JSON))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("FORBIDDEN"))
+                // 권한 검사는 스트림을 열기 전에 끝나야 한다.
+                .andExpect(request().asyncNotStarted());
+
+    }
+
+    // 같은 상담방의 여러 연결을 모두 보관하고, 방별로 해당 방의 연결만 조회하는지 확인
+    @Test
+    void keepsSubscribersSeparateByConversation() throws Exception {
+        var streams = new ConsultationEventsStreams();
+
+        // 한 사용자가 7번 상담방을 두개의 탭에서 열고, 8번 상담방도 별도로 연 상황을 만든다.
+        var firstTab = streams.open(7L);
+        var secondTab = streams.open(7L);
+        var otherRoom = streams.open(8L);
+
+        assertThat(streams.subscribers(7L))
+                .containsExactlyInAnyOrder(firstTab, secondTab); // 7번 상담방에는 두 개의 탭에 연결만 있어야 한다.
+        assertThat(streams.subscribers(8L)).containsExactly(otherRoom); // 8번 방을 조회했을 떄 7번 방의 연결이 섞이지 않아야 한다.
+        assertThat(streams.subscribers(9L)).isEmpty(); // 아무도 구독하지 않은 9번 방은 빈 목록을 반환해야 한다.
+    }
+
+    // 질문을 접수한 뒤 상담 상세를 다시 조회하면, 전송한 두 조각이 하나의 최종 답변으로 복원되는지 확인한다.
+    @Test
+    void restoresFinalAssistantReplyFromConversationDetail() throws Exception {
+        Cookie owner = consumerSession("reply-history");
+        long conversationId = createConversation(owner);
+        String roomUrl = "/api/v1/ai/conversations/" + conversationId;
+
+        // 실제 사용자와 같은 경로로 질문을 보낸다. 202는 질문 접수가 끝났다는 뜻이다.
+        mvc.perform(post(roomUrl + "/messages")
+                        .cookie(owner)
+                        .with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                            {
+                              "mode": "SYMPTOM",
+                              "text": "저장된 답변을 다시 보고 싶어요.",
+                              "clientMessageId": "reply-history-01"
+                            }
+                            """))
+                .andExpect(status().isAccepted());
+
+        String expectedReply = "질문을 받았어요. 상담 답변 전송을 확인하는 테스트 메시지예요.";
+
+        // 답변은 별도 스레드에서 저장하므로, 최대 5초 동안 상세 API를 다시 조회한다.
+        // 기대한 답변이 보이면 5초를 채우지 않고 바로 통과한다.
+        await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> {
+            mvc.perform(get(roomUrl).cookie(owner))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.messages.length()").value(2))
+                    .andExpect(jsonPath("$.messages[0].role").value("USER"))
+                    .andExpect(jsonPath("$.messages[1].role").value("ASSISTANT"))
+                    .andExpect(jsonPath("$.messages[1].text").value(expectedReply));
+        });
+    }
+
+    // 같은 작업의 최종 답변을 두 번 저장해도 첫 답변 한 건만 이력에 남는지 확인한다.
+    @Test
+    @Transactional
+    void savesFinalReplyOnlyOnceForSameJob() throws Exception {
+        Cookie owner = consumerSession("reply-duplicate");
+        long conversationId = createConversation(owner);
+        String roomUrl = "/api/v1/ai/conversations/" + conversationId;
+
+        // 질문은 한 번만 접수하고, 서버가 실제로 발급한 jobId를 사용한다.
+        var response = mvc.perform(post(roomUrl + "/messages")
+                        .cookie(owner)
+                        .with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                            {
+                              "mode": "SYMPTOM",
+                              "text": "질문 하나를 보냅니다.",
+                              "clientMessageId": "duplicate-reply-01"
+                            }
+                            """))
+                .andExpect(status().isAccepted())
+                .andReturn().getResponse();
+
+        long jobId = objectMapper.readTree(response.getContentAsByteArray())
+                .required("jobId").asLong();
+
+        // 두 번째에 다른 문구를 전달해 중복 추가뿐 아니라 기존 답변을 덮어쓰는 경우도 잡는다.
+        assertThat(consultationService.saveFinalReply(conversationId, jobId, "첫 번째 답변"))
+                .isTrue();
+        assertThat(consultationService.saveFinalReply(conversationId, jobId, "재시도 답변"))
+                .isFalse();
+
+        // 상세 이력에는 사용자 질문 한 건과 처음 저장한 AI 답변 한 건만 있어야 한다.
+        mvc.perform(get(roomUrl).cookie(owner))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.messages.length()").value(2))
+                .andExpect(jsonPath("$.messages[0].role").value("USER"))
+                .andExpect(jsonPath("$.messages[1].role").value("ASSISTANT"))
+                .andExpect(jsonPath("$.messages[1].text").value("첫 번째 답변"));
+    }
+
+    // 첫 호출이 저장한 replyStarted를 다음 트랜잭션이 읽어 같은 작업의 재시작을 막는지 확인한다.
+    @Test
+    void rejectsSecondStartAfterReplyStartedIsCommitted() throws Exception {
+        Cookie owner = consumerSession("reply-start");
+        long conversationId = createConversation(owner);
+        long jobId = 1L;
+
+        // 메시지 POST를 호출하면 비동기 워커가 먼저 작업을 시작할 수 있다.
+        // 테스트가 첫 호출을 직접 실행하도록, 시작 전 USER 메시지 한 건만 H2에 준비한다.
+        String history = """
+            [{
+              "messageId": 1,
+              "jobId": 1,
+              "role": "USER",
+              "text": "질문입니다.",
+              "createdAt": "2026-12-19T09:00:00+09:00"
+            }]
+            """;
+        jdbc.update("UPDATE ai_conversations SET messages = ? FORMAT JSON WHERE id = ?",
+                history, conversationId);
+
+        // 첫 호출은 작업을 시작하고, 서비스 메서드가 반환될 때 변경이 커밋된다.
+        assertThat(consultationService.tryStartReply(conversationId, jobId)).isTrue();
+
+        // 별도 DB 조회로 해당 USER 메시지에 실제 boolean 값 true가 저장됐는지 확인한다.
+        String savedHistory = jdbc.queryForObject(
+                "SELECT messages FROM ai_conversations WHERE id = ?",
+                String.class, conversationId);
+        var question = objectMapper.readTree(savedHistory).get(0);
+        assertThat(question.required("role").asString()).isEqualTo("USER");
+        assertThat(question.required("replyStarted").isBoolean()).isTrue();
+        assertThat(question.required("replyStarted").asBoolean()).isTrue();
+
+        // ASSISTANT 답변이 아직 없는 상태에서도, 저장된 시작 표시만으로 중복 실행을 거절한다.
+        assertThat(consultationService.tryStartReply(conversationId, jobId)).isFalse();
+    }
+
+    // 로그인 쿠키가 없으면 메시지 전송과 SSE 구독 모두 401로 거절한다.
+    @Test
+    void rejectsAnonymousMessageAndEventRequests() throws Exception {
+        String roomUrl = "/api/v1/ai/conversations/1";
+
+        // 유효한 CSRF 토큰을 넣어 로그인 쿠키 누락만 검사한다.
+        mvc.perform(post(roomUrl + "/messages")
+                        .with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                            {"mode":"SYMPTOM","text":"첫 질문","clientMessageId":"anon-01"}
+                            """))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code").value("UNAUTHENTICATED"));
+
+        mvc.perform(get(roomUrl + "/events")
+                        .accept(MediaType.TEXT_EVENT_STREAM, MediaType.APPLICATION_JSON))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code").value("UNAUTHENTICATED"))
+                .andExpect(jsonPath("$.message").isNotEmpty())
+                // 로그인 누락은 특정 입력 필드의 오류가 아니므로 빈 객체를 반환한다.
+                .andExpect(jsonPath("$.fieldErrors").isMap())
+                .andExpect(jsonPath("$.fieldErrors").isEmpty())
+                .andExpect(jsonPath("$.requestId").isString())
+                .andExpect(jsonPath("$.requestId").isNotEmpty())
+                .andExpect(request().asyncNotStarted());
+    }
+
+    // 인증된 소비자라도 존재하지 않는 상담방에는 질문을 보내거나 구독할 수 없다.
+    @Test
+    @Transactional
+    void returnsNotFoundForMessageAndEventsInMissingRoom() throws Exception {
+        Cookie owner = consumerSession("missing-room");
+        String roomUrl = "/api/v1/ai/conversations/" + Long.MAX_VALUE;
+
+        // 정상 세션과 본문을 사용해 상담방 조회까지 도달시킨다.
+        mvc.perform(post(roomUrl + "/messages")
+                        .cookie(owner)
+                        .with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                            {"mode":"SYMPTOM","text":"첫 질문","clientMessageId":"missing-01"}
+                            """))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value("CONVERSATION_NOT_FOUND"));
+
+        // HTTP 상태와 업무 오류 코드를 함께 검사해 URL 매핑 누락으로 인한 404도 구분한다.
+        mvc.perform(get(roomUrl + "/events")
+                        .cookie(owner)
+                        .accept(MediaType.TEXT_EVENT_STREAM, MediaType.APPLICATION_JSON))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value("CONVERSATION_NOT_FOUND"))
+                .andExpect(request().asyncNotStarted());
+    }
+
+    // 공백뿐인 질문은 입력 오류로 거절하고 상담 이력을 비워 둔다.
+    @Test
+    @Transactional
+    void rejectsBlankMessageWithoutSavingIt() throws Exception {
+        Cookie owner = consumerSession("blank-message");
+        long conversationId = createConversation(owner);
+        String roomUrl = "/api/v1/ai/conversations/" + conversationId;
+
+        // 나머지 필드는 정상으로 두고 text의 @NotBlank 검증만 확인한다.
+        mvc.perform(post(roomUrl + "/messages")
+                        .cookie(owner)
+                        .with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                            {"mode":"SYMPTOM","text":"   ","clientMessageId":"blank-01"}
+                            """))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("COMMON_001"))
+                .andExpect(jsonPath("$.message").isNotEmpty())
+                // 프론트가 text 입력란에 오류를 표시할 수 있도록 필드별 사유를 제공한다.
+                .andExpect(jsonPath("$.fieldErrors.text").isString())
+                .andExpect(jsonPath("$.fieldErrors.text").isNotEmpty())
+                // 오류가 발생한 요청을 식별할 수 있어야 한다.
+                .andExpect(jsonPath("$.requestId").isString())
+                .andExpect(jsonPath("$.requestId").isNotEmpty());
+
+        // 400 응답을 반환했더라도 잘못된 질문이 DB에 남았다면 테스트가 실패해야 한다.
+        mvc.perform(get(roomUrl).cookie(owner))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.messages").isEmpty());
+    }
 }
+

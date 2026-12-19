@@ -1,6 +1,9 @@
 package com.iyagi.iyagipharmacy_back.global.exception;
 
 import com.iyagi.iyagipharmacy_back.global.response.ApiResponse;
+
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.stream.Collectors;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
@@ -26,12 +29,22 @@ public class GlobalExceptionHandler {
     /** 검증에 실패한 필드 이름과 사유를 묶어 입력 오류로 반환한다. */
     @ExceptionHandler({MethodArgumentNotValidException.class, BindException.class})
     public ResponseEntity<ApiResponse<Void>> handleValidationException(BindException exception) {
-        String message = exception.getBindingResult().getFieldErrors().stream()
+        var errors = exception.getBindingResult().getFieldErrors();
+        Map<String, String> fieldErrors = new LinkedHashMap<>();
+
+        for (var error : errors) {
+            // 한 필드가 여러 검증에 실패하면 화면에 표시할 첫 번째 사유를 사용한다.
+            fieldErrors.putIfAbsent(error.getField(), error.getDefaultMessage());
+        }
+
+        // 기존 클라이언트가 읽는 message 형식도 유지한다.
+        String message = errors.stream()
                 .map(error -> error.getField() + ": " + error.getDefaultMessage())
                 .collect(Collectors.joining(", "));
-        ErrorCode errorCode = ErrorCode.INVALID_INPUT;
-        return ResponseEntity.status(errorCode.getStatus())
-                .body(ApiResponse.failure(errorCode.getCode(), message));
+
+        ErrorCode code = ErrorCode.INVALID_INPUT;
+        return ResponseEntity.status(code.getStatus())
+                .body(ApiResponse.failure(code.getCode(), message, fieldErrors));
     }
 
     /** JSON을 해석할 수 없거나 필수 멀티파트 데이터가 빠진 경우 400으로 응답한다. */

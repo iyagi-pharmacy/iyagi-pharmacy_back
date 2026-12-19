@@ -1,0 +1,79 @@
+package com.iyagi.iyagipharmacy_back.domain.consultation;
+
+import java.util.List;
+import java.util.Map;
+
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.core.task.TaskExecutor;
+import org.springframework.stereotype.Component;
+import org.springframework.transaction.event.TransactionPhase;
+import org.springframework.transaction.event.TransactionalEventListener;
+
+@Component
+public class ConsultationReplyWorker {
+
+    private final ConsultationEventsStreams streams;
+    private final TaskExecutor executor;
+    private final ConsultationService consultationService;
+
+    public ConsultationReplyWorker(
+            ConsultationEventsStreams streams,
+            @Qualifier("applicationTaskExecutor") TaskExecutor executor,
+            ConsultationService consultationService
+    ) {
+        this.streams = streams;
+        this.executor = executor;
+        this.consultationService = consultationService;
+    }
+
+    // 어느 상담방에, 어느 질문의 답변을 보내야 하는지 전달한다.
+    public record MessageAccepted(long conversationId, long jobId) {
+    }
+
+    @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
+    public void onMessageAccepted(MessageAccepted event) {
+        // 저장이 커밋된 뒤 별도 스레드에 답변 생성을 맡긴다.
+        // 저장이 롤백되면 이 리스너는 실행되지 않는다.
+        executor.execute(() -> sendTestReply(event));
+    }
+
+    private void sendTestReply(MessageAccepted event) {
+        long roomId = event.conversationId();
+        long jobId = event.jobId();
+        boolean saved;
+
+        try {
+            // 이미 처리한 질문이면 delta, result, done, error 모두 다시 보내지 않는다.
+            if (!consultationService.tryStartReply(roomId, jobId)) {
+                return;
+            }
+
+            List<String> chunks = List.of(
+                    "질문을 받았어요. ",
+                    "상담 답변 전송을 확인하는 테스트 메시지예요."
+            );
+
+            for (String chunk : chunks) {
+                streams.send(roomId, "delta", Map.of("jobId", jobId, "text", chunk));
+            }
+            streams.send(roomId, "result", Map.of("jobId", jobId, "cards", List.of()));
+
+            // 이미 일부 텍스트를 전송했더라도 최종 답변 저장까지 성공해야 완료로 처리한다.
+            saved = consultationService.saveFinalReply(roomId, jobId, String.join("", chunks));
+        } catch (RuntimeException e) {
+            // 클라이언트에는 해당 질문의 ID와 공통 오류 메시지를 보낸다.
+            streams.send(roomId, "error", Map.of(
+                    "jobId", jobId,
+                    "code", "AI_JOB_FAILED",
+                    "message", "요청을 처리하지 못했습니다."
+            ));
+            return;
+        }
+
+        // 처음 저장한 답변만 커밋 후 done을 보낸다.
+        // done 전송을 try 밖에 두어, 전송 중 예외가 나도 같은 실행에서 error를 뒤이어 보내지 않는다.
+        if (saved) {
+            streams.send(roomId, "done", Map.of("jobId", jobId));
+        }
+    }
+}

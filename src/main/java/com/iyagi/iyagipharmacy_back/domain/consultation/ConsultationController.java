@@ -1,10 +1,14 @@
 package com.iyagi.iyagipharmacy_back.domain.consultation;
 
+import java.io.IOException;
 import com.iyagi.iyagipharmacy_back.domain.user.entity.User;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotNull;
+
 import org.springframework.http.HttpStatus;
-import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.http.MediaType;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -13,15 +17,20 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
 
 @RestController
 @RequestMapping("/api/v1/ai/conversations")
 public class ConsultationController {
 
     private final ConsultationService consultationService;
+    private final ConsultationEventsStreams eventsStreams;
 
-    public ConsultationController(ConsultationService consultationService) {
+    public ConsultationController(
+            ConsultationService consultationService,
+            ConsultationEventsStreams eventsStreams) {
         this.consultationService = consultationService;
+        this.eventsStreams = eventsStreams;
     }
 
     // 상담 생성
@@ -52,6 +61,37 @@ public class ConsultationController {
     ) {
         // 상담방 ID는 URL에서, 소유권 검사에 사용할 사용자 ID는 로그인 세션에서 가져온다.
         return consultationService.detail(user.getId(), conversationId);
+    }
+
+    // 메시지 접수
+    @PostMapping("/{id}/messages")
+    @ResponseStatus(HttpStatus.ACCEPTED)
+    public ConsultationMessageResponse acceptMessage(
+            @AuthenticationPrincipal User user,
+            @PathVariable("id") long conversationId,
+            @Valid @RequestBody ConsultationMessageRequest request
+    ) {
+        // 서비스가 소유권 확인과 저장을 마치면 202와 접수 결과를 반환한다.
+        return consultationService.acceptMessage(user.getId(), conversationId, request);
+    }
+
+    @GetMapping(value = "/{id}/events", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    public SseEmitter subscribe(
+            @AuthenticationPrincipal User user,
+            @PathVariable("id") long conversationId,
+            HttpServletRequest request
+    ) throws IOException {
+        consultationService.requireOwner(user.getId(), conversationId);
+
+        SseEmitter emitter = eventsStreams.open(conversationId);
+
+        // 반환 직후 MVC가 첫 주석을 쓰다가 실패해도, 바로 이 연결을 찾아 지울 수 있다.
+        request.setAttribute(
+                ConsultationStreamExceptionResolver.CLEANUP_ATTRIBUTE,
+                (Runnable) () -> eventsStreams.remove(conversationId, emitter)
+        );
+
+        return emitter;
     }
 
     public enum Mode {

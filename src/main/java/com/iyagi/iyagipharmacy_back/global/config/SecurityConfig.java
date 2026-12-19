@@ -2,6 +2,7 @@ package com.iyagi.iyagipharmacy_back.global.config;
 
 import com.iyagi.iyagipharmacy_back.domain.auth.service.LoginSessionService;
 import com.iyagi.iyagipharmacy_back.global.exception.ErrorCode;
+import com.iyagi.iyagipharmacy_back.global.response.ApiResponse;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.beans.factory.annotation.Value;
@@ -18,6 +19,8 @@ import org.springframework.security.web.servlet.util.matcher.PathPatternRequestM
 import org.springframework.web.cors.CorsConfiguration;
 import org.springframework.web.cors.CorsConfigurationSource;
 import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
+import tools.jackson.databind.ObjectMapper;
+
 import java.util.Arrays;
 import java.util.List;
 
@@ -29,6 +32,7 @@ public class SecurityConfig {
     @Bean
     SecurityFilterChain securityFilterChain(HttpSecurity http, CorsConfigurationSource corsConfigurationSource,
                                              LoginSessionService sessions,
+                                             ObjectMapper objectMapper,
                                              @Value("${app.auth.cookie-secure:false}") boolean secureCookie,
                                              @Value("${app.auth.same-site:Lax}") String sameSite) {
         // 인증 쿠키와 CSRF 쿠키가 같은 사이트·HTTPS 정책을 써야 교차 사이트 요청에서 함께 전송된다.
@@ -64,8 +68,14 @@ public class SecurityConfig {
                         .permitAll()
                         // 약국 관리 API에는 약국 담당자 역할을 요구한다. 개별 자원 소속 검사는 해당 API에서 수행한다.
                         .requestMatchers("/api/staff/**").hasRole("PHARMACY_STAFF")
-                        // 상담 API에 소비자 권한을 지정한다.
-                        .requestMatchers("/api/v1/ai/conversations", "/api/v1/ai/conversations/*")// 상담방 생성과 목록 조회, 상세 조회
+                        // 상담방 생성・조회, 메시지 접수, 답변 구독에는 모두 소비자 역할이 필요하다.
+                        // 각 상담방이 로그인한 소비자의 소유인지는 서비스에서 별도로 검사한다.
+                        .requestMatchers(
+                                "/api/v1/ai/conversations",
+                                "/api/v1/ai/conversations/*",
+                                "/api/v1/ai/conversations/*/messages",
+                                "/api/v1/ai/conversations/*/events"
+                            )
                         .hasRole("CONSUMER")
                         .anyRequest().authenticated())
                 .addFilterBefore(new SessionAuthenticationFilter(sessions), UsernamePasswordAuthenticationFilter.class)
@@ -79,14 +89,15 @@ public class SecurityConfig {
                                     == ErrorCode.SESSION_EXPIRED ? ErrorCode.SESSION_EXPIRED : ErrorCode.UNAUTHENTICATED;
                             response.setStatus(HttpStatus.UNAUTHORIZED.value());
                             response.setContentType("application/json;charset=UTF-8");
-                            response.getWriter().write("{\"success\":false,\"data\":null,\"code\":\""
-                                    + code.getCode() + "\",\"message\":\"" + code.getMessage() + "\"}");
+                            // 기존 세션 만료·미인증 코드 구분을 유지하면서 공통 오류 형식으로 직렬화한다.
+                            objectMapper.writeValue(response.getWriter(),
+                                    ApiResponse.failure(code.getCode(), code.getMessage()));
                         })
                         .accessDeniedHandler((request, response, failure) -> {
                             response.setStatus(HttpStatus.FORBIDDEN.value());
                             response.setContentType("application/json;charset=UTF-8");
-                            response.getWriter().write("{\"success\":false,\"data\":null,\"code\":\"FORBIDDEN\","
-                                    + "\"message\":\"접근 권한이 없습니다.\"}");
+                            objectMapper.writeValue(response.getWriter(),
+                                    ApiResponse.failure("FORBIDDEN", "접근 권한이 없습니다."));
                         }))
                 .build();
     }

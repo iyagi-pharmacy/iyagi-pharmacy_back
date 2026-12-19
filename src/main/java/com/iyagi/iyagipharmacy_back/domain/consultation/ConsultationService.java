@@ -3,6 +3,9 @@ package com.iyagi.iyagipharmacy_back.domain.consultation;
 import java.sql.PreparedStatement;
 import java.sql.Statement;
 import java.util.Objects;
+import java.util.Map;
+
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.support.GeneratedKeyHolder;
 import org.springframework.stereotype.Service;
@@ -11,12 +14,14 @@ import org.springframework.jdbc.core.RowMapper;
 import com.iyagi.iyagipharmacy_back.global.exception.BusinessException;
 import com.iyagi.iyagipharmacy_back.global.exception.ErrorCode;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeParseException;
 import java.util.List;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
+
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 
@@ -25,10 +30,16 @@ public class ConsultationService {
 
     private final JdbcTemplate jdbc;
     private final ObjectMapper objectMapper;
+    private final ApplicationEventPublisher eventPublisher;
 
-    public ConsultationService(JdbcTemplate jdbc, ObjectMapper objectMapper) {
+    public ConsultationService(
+            JdbcTemplate jdbc,
+            ObjectMapper objectMapper,
+            ApplicationEventPublisher eventPublisher
+    ) {
         this.jdbc = jdbc;
         this.objectMapper = objectMapper;
+        this.eventPublisher = eventPublisher;
     }
 
     // 상담 생성
@@ -63,10 +74,10 @@ public class ConsultationService {
     public ConversationListResponse list(long userId, String cursor) {
         // 로그인한 사용자의 상담만 조회
         String sql = """
-            SELECT id, mode, updated_at
-            FROM ai_conversations
-            WHERE user_id = ?
-            """;
+                SELECT id, mode, updated_at
+                FROM ai_conversations
+                WHERE user_id = ?
+                """;
 
         // 최근 갱신된 상담부터 조회하고, 갱신 시각이 같으면 ID가 큰 상담을 먼저 반환한다.
         String orderAndLimit = " ORDER BY updated_at DESC, id DESC LIMIT ?";
@@ -89,8 +100,8 @@ public class ConsultationService {
             Cursor after = parseCursor(cursor);
             // 이전 페이지의 마지막 상담보다 오래됐거나, 같은 시각이면서 ID가 작은 상담부터 이어서 조회한다.
             String afterCondition = """
-                 AND (updated_at < ? OR (updated_at = ? AND id < ?))
-                """;
+                     AND (updated_at < ? OR (updated_at = ? AND id < ?))
+                    """;
             rows = jdbc.query(sql + afterCondition + orderAndLimit, mapper,
                     userId, after.updatedAt(), after.updatedAt(), after.id(), PAGE_SIZE + 1);
         }
@@ -117,10 +128,10 @@ public class ConsultationService {
 
         // 상담방 ID와 로그인 사용자 ID가 모두 일치하는 행만 조회한다.
         String sql = """
-            SELECT id, mode, updated_at, messages
-            FROM ai_conversations
-            WHERE id = ? AND user_id = ?
-        """;
+                    SELECT id, mode, updated_at, messages
+                    FROM ai_conversations
+                    WHERE id = ? AND user_id = ?
+                """;
 
         return jdbc.query(sql, rs -> {
             // 조회된 행이 없으면 404, 행은 있지만 소유자가 다르면 403이다.
@@ -131,7 +142,8 @@ public class ConsultationService {
             // 소유권을 확인한 후에만 저장된 대화를 읽는다. JSON 배열의 순서가 대화 순서다.
             List<StoredMessage> history = objectMapper.readValue(
                     rs.getString("messages"),
-                    new TypeReference<List<StoredMessage>>() {}
+                    new TypeReference<List<StoredMessage>>() {
+                    }
             );
 
             var messages = new ArrayList<ConversationDetailResponse.Message>();
@@ -183,10 +195,12 @@ public class ConsultationService {
             OffsetDateTime createdAt,
             List<StoredAttachment> attachments,
             List<StoredResult> results
-    ) {}
+    ) {
+    }
 
     @JsonIgnoreProperties(ignoreUnknown = true)
-    private record StoredAttachment(String fileName) {}
+    private record StoredAttachment(String fileName) {
+    }
 
     @JsonIgnoreProperties(ignoreUnknown = true)
     private record StoredResult(
@@ -194,9 +208,11 @@ public class ConsultationService {
             String description,
             String sourceName,
             String sourceUrl
-    ) {}
+    ) {
+    }
 
-    private record Cursor(LocalDateTime updatedAt, long id) {}
+    private record Cursor(LocalDateTime updatedAt, long id) {
+    }
 
     private Cursor parseCursor(String value) {
         String[] parts = value.split("_", -1);
@@ -214,5 +230,197 @@ public class ConsultationService {
         } catch (DateTimeParseException | NumberFormatException e) {
             throw new BusinessException(ErrorCode.INVALID_INPUT);
         }
+    }
+
+    public void requireOwner(long userId, long conversationId) {
+        if (conversationId <= 0) {
+            throw new BusinessException(ErrorCode.INVALID_INPUT);
+        }
+
+        // 상담방 ID만으로 소유자를 조회해야 '없는 방'과 '다른 사람의 방'을 구분할 수 있다.
+        List<Long> ownerIds = jdbc.queryForList(
+                "SELECT user_id FROM ai_conversations WHERE id = ?",
+                Long.class,
+                conversationId
+        );
+
+        // id는 기본키이므로 조회 결과는 0건 또는 1건이다.
+        if (ownerIds.isEmpty()) {
+            throw new BusinessException(ErrorCode.CONVERSATION_NOT_FOUND);
+        }
+
+        // userId에는 컨트롤러가 로그인 세션에서 꺼낸 사용자 ID를 전달한다.
+        if (ownerIds.getFirst() != userId) {
+            throw new BusinessException(ErrorCode.FORBIDDEN);
+        }
+    }
+
+    // 사용자 메시지 저장
+    @Transactional
+    public ConsultationMessageResponse acceptMessage(
+            long userId,
+            long conversationId,
+            ConsultationMessageRequest request
+    ) {
+        // 저장 경로 자체에서 권한을 확인한다. 타인의 요청이면 DB를 수정하기 전에 종료한다.
+        requireOwner(userId, conversationId);
+
+        String historyJson = jdbc.queryForObject("""
+                SELECT messages
+                FROM ai_conversations
+                WHERE id = ? AND user_id = ?
+                FOR UPDATE
+                """, String.class, conversationId, userId);
+
+        // 상세 조회용 DTO로 다시 저장하면 DTO에 없는 과거 첨부・카드 필드가 유실될 수 있다.
+        // 기존 JSON의 필드를 보존하면서 배열 끝에 새 메시지만 추가한다.
+        List<Map<String, Object>> history = objectMapper.readValue(
+                historyJson,
+                new TypeReference<List<Map<String, Object>>>() {
+                }
+        );
+
+        long lastMessageId = history.stream()
+                .mapToLong(entry -> ((Number) entry.get("messageId")).longValue())
+                .max()
+                .orElse(0L);
+
+        long messageId = lastMessageId + 1;
+
+        // 상담방 안에서 질문 메시지 ID를 해당 질문의 작업 ID로도 사용한다.
+        long jobId = messageId;
+        OffsetDateTime createdAt = OffsetDateTime.now(DB_ZONE);
+
+        history.add(Map.of(
+                "messageId", messageId,
+                "jobId", jobId,
+                "role", "USER",
+                "mode", request.mode().name(),
+                "text", request.text(),
+                "clientMessageId", request.clientMessageId(),
+                "createdAt", createdAt.toString()
+        ));
+
+        saveHistory(conversationId, history);
+
+        var message = new ConsultationMessageResponse.Message(
+                messageId, "USER", request.text(), createdAt
+        );
+
+        // 현재 트랜잭션에 질문 접수 이벤트를 등록한다.
+        // 실제 SSE 전송은 이 메서드의 DB 변경이 커밋된 뒤 시작한다.
+        eventPublisher.publishEvent(
+                new ConsultationReplyWorker.MessageAccepted(conversationId, jobId)
+        );
+
+        return new ConsultationMessageResponse(jobId, message);
+    }
+
+    // 같은 상담방의 같은 질문은 한 워커만 처리를 시작할 수 있다.
+    @Transactional
+    public boolean tryStartReply(long conversationId, long jobId) {
+        String historyJson = jdbc.queryForObject("""
+            SELECT messages
+            FROM ai_conversations
+            WHERE id = ?
+            FOR UPDATE
+            """, String.class, conversationId);
+
+        List<Map<String, Object>> history = objectMapper.readValue(
+                historyJson,
+                new TypeReference<List<Map<String, Object>>>() {}
+        );
+
+        Map<String, Object> question = null;
+
+        for (Map<String, Object> entry : history) {
+            // 과거 메시지에는 jobId가 없을 수 있다.
+            if (!(entry.get("jobId") instanceof Number id) || id.longValue() != jobId) {
+                continue;
+            }
+
+            // 이전 버전에서 이미 답변을 저장한 질문도 다시 실행하지 않는다.
+            if ("ASSISTANT".equals(entry.get("role"))) {
+                return false;
+            }
+
+            if ("USER".equals(entry.get("role"))) {
+                question = entry;
+            }
+        }
+
+        if (question == null || Boolean.TRUE.equals(question.get("replyStarted"))) {
+            return false;
+        }
+
+        // 행 잠금을 잡은 상태에서 표시를 저장한다.
+        // 동시에 다른 워커가 들어오더라도 이 트랜잭션이 끝난 뒤 true를 읽게 된다.
+        question.put("replyStarted", true);
+        saveHistory(conversationId, history);
+        return true;
+    }
+
+    // 해당 질문의 최종 답변을 처음 저장했으면 true, 이미 저장돼 있으면 false를 반환한다.
+    @Transactional
+    public boolean saveFinalReply(long conversationId, long jobId, String text) {
+        String historyJson = jdbc.queryForObject("""
+            SELECT messages
+            FROM ai_conversations
+            WHERE id = ?
+            FOR UPDATE
+            """, String.class, conversationId);
+
+        List<Map<String, Object>> history = objectMapper.readValue(
+                historyJson,
+                new TypeReference<List<Map<String, Object>>>() {}
+        );
+
+        // USER 메시지에도 같은 jobId가 있으므로 ASSISTANT 역할까지 함께 비교한다.
+        // 기존 이력 중 jobId가 없는 메시지도 읽을 수 있게 Number 여부를 먼저 확인한다.
+        boolean alreadySaved = history.stream().anyMatch(entry ->
+                "ASSISTANT".equals(entry.get("role"))
+                        && entry.get("jobId") instanceof Number storedJobId
+                        && storedJobId.longValue() == jobId
+        );
+
+        if (alreadySaved) {
+            return false;
+        }
+
+        // 답변은 질문과 jobId를 공유하지만, 독립된 메시지이므로 새 messageId를 부여한다.
+        long nextMessageId = history.stream()
+                .mapToLong(entry -> ((Number) entry.get("messageId")).longValue())
+                .max()
+                .orElse(0L) + 1;
+
+        history.add(Map.of(
+                "messageId", nextMessageId,
+                "jobId", jobId,
+                "role", "ASSISTANT",
+                "text", text,
+                "createdAt", OffsetDateTime.now(DB_ZONE).toString(),
+                "results", List.of()
+        ));
+
+        saveHistory(conversationId, history);
+        return true;
+    }
+
+    // 수정된 대화 이력과 상담방 갱신 시각을 함께 저장한다.
+    private void saveHistory(long conversationId, List<Map<String, Object>> history) {
+        String updatedHistory = objectMapper.writeValueAsString(history);
+
+        jdbc.update(connection -> {
+            // H2에서는 JSON 문자열을 배열로 저장하기 위해 FORMAT JSON을 사용한다.
+            boolean h2 = "H2".equals(connection.getMetaData().getDatabaseProductName());
+            String sql = h2
+                    ? "UPDATE ai_conversations SET messages = ? FORMAT JSON, updated_at = CURRENT_TIMESTAMP WHERE id = ?"
+                    : "UPDATE ai_conversations SET messages = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?";
+
+            PreparedStatement statement = connection.prepareStatement(sql);
+            statement.setString(1, updatedHistory);
+            statement.setLong(2, conversationId);
+            return statement;
+        });
     }
 }
