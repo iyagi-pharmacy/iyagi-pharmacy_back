@@ -39,7 +39,7 @@ public class GlobalExceptionHandler {
 
         // 기존 클라이언트가 읽는 message 형식도 유지한다.
         String message = errors.stream()
-                .map(error -> error.getField() + ": " + error.getDefaultMessage())
+                .map(error -> error.getField() + ": lear" + error.getDefaultMessage())
                 .collect(Collectors.joining(", "));
 
         ErrorCode code = ErrorCode.INVALID_INPUT;

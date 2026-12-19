@@ -1,4 +1,4 @@
-package com.iyagi.iyagipharmacy_back.domain.consultation;
+package com.iyagi.iyagipharmacy_back.domain.consultation.dto;
 
 import java.time.OffsetDateTime;
 import java.util.List;

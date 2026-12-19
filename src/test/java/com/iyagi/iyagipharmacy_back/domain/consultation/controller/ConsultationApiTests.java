@@ -1,4 +1,6 @@
-package com.iyagi.iyagipharmacy_back.domain.consultation;
+package com.iyagi.iyagipharmacy_back.domain.consultation.controller;
+
+import com.iyagi.iyagipharmacy_back.domain.consultation.service.ConsultationService;
 
 import java.time.Duration;
 import java.util.ArrayList;

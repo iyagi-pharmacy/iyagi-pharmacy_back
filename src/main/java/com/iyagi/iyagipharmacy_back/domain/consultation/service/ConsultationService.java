@@ -1,4 +1,9 @@
-package com.iyagi.iyagipharmacy_back.domain.consultation;
+package com.iyagi.iyagipharmacy_back.domain.consultation.service;
+
+import com.iyagi.iyagipharmacy_back.domain.consultation.dto.ConsultationMessageRequest;
+import com.iyagi.iyagipharmacy_back.domain.consultation.dto.ConsultationMessageResponse;
+import com.iyagi.iyagipharmacy_back.domain.consultation.dto.ConversationDetailResponse;
+import com.iyagi.iyagipharmacy_back.domain.consultation.dto.ConversationListResponse;
 
 import java.sql.PreparedStatement;
 import java.sql.Statement;
