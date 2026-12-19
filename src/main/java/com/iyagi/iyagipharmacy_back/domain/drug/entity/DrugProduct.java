@@ -1,0 +1,81 @@
+package com.iyagi.iyagipharmacy_back.domain.drug.entity;
+
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.GeneratedValue;
+import jakarta.persistence.GenerationType;
+import jakarta.persistence.Id;
+import jakarta.persistence.Table;
+import lombok.Getter;
+
+@Getter
+@Entity
+@Table(name = "drug_products")
+public class DrugProduct {
+
+    // 검색 API에서 productId로 반환할 내부 식별자입니다.
+    @Id
+    @GeneratedValue(strategy = GenerationType.IDENTITY)
+    @Column(name = "id")
+    private Long id;
+
+    // 공식 코드로 같은 품목을 식별합니다. DB의 NOT NULL·UNIQUE·길이 제약을 반영합니다.
+    @Column(name = "item_code", nullable = false, unique = true, length = 64, updatable = false)
+    private String itemCode;
+
+    // 이름은 검색에 사용하며, 같은 이름의 서로 다른 품목을 허용합니다.
+    @Column(name = "name", nullable = false)
+    private String name;
+
+    // 일반의약품·전문의약품 구분
+    @Column(name = "category", length = 32)
+    private String category;
+
+    @Column(name = "manufacturer", length = 255)
+    private String manufacturer;
+
+    // 제형과 함량은 유사한 이름의 품목을 구분할 때 사용합니다.
+    @Column(name = "dosage_form", length = 100)
+    private String dosageForm;
+
+    @Column(name = "strength", length = 120)
+    private String strength;
+
+    // 아래 형식을 나머지 TEXT 필드 4개에도 각각 적용합니다.
+    @Column(name = "indications", columnDefinition = "TEXT")
+    private String indications;
+
+    @Column(name = "directions")
+    private String directions;
+
+    @Column(name = "dose_frequency")
+    private String doseFrequency;
+
+    @Column(name = "precautions")
+    private String precautions;
+
+    @Column(name = "adverse_effects")
+    private String adverseEffects;
+
+    // 상세 화면과 RAG 상담이 이 품목의 공식 근거로 참조할 URL입니다.
+    @Column(name = "source_url", length = 2048)
+    private String sourceUrl;
+
+    // 낱알 식별에 사용하는 앞면·뒷면 표시와 이미지 주소입니다.
+    @Column(name = "imprint_front", length = 100)
+    private String imprintFront;
+
+    @Column(name = "imprint_back", length = 100)
+    private String imprintBack;
+
+    @Column(name = "pill_image_url", length = 2048)
+    private String pillImageUrl;
+
+    // 허가 자료의 사용기간입니다. 예를 들어 "제조일로부터 36개월"입니다.
+    @Column(name = "shelf_life_text", length = 500)
+    private String shelfLifeText;
+
+    // JPA가 조회한 행을 엔티티로 복원할 때 사용합니다.
+    protected DrugProduct() {
+    }
+}
