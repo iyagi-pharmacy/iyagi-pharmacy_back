@@ -4,6 +4,12 @@ import org.springframework.http.HttpStatus;
 
 /** 클라이언트에 전달할 오류 코드, HTTP 상태, 안내 문구를 관리한다. */
 public enum ErrorCode {
+    PAYMENT_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, "PAYMENT_UNAVAILABLE", "결제 서비스에 연결할 수 없습니다."),
+    PAYMENT_VERIFICATION_FAILED(HttpStatus.CONFLICT, "PAYMENT_VERIFICATION_FAILED", "결제 승인 정보를 확인할 수 없습니다."),
+    PAYMENT_ATTEMPT_NOT_FOUND(HttpStatus.NOT_FOUND, "PAYMENT_ATTEMPT_NOT_FOUND", "결제 시도를 찾을 수 없습니다."),
+    RESERVATION_NOT_FOUND(HttpStatus.NOT_FOUND, "RESERVATION_NOT_FOUND", "예약 정보를 찾을 수 없습니다."),
+    RESERVATION_ACCESS_DENIED(HttpStatus.FORBIDDEN, "RESERVATION_ACCESS_DENIED", "예약에 접근할 권한이 없습니다."),
+    INVALID_RESERVATION_STATUS(HttpStatus.CONFLICT, "INVALID_RESERVATION_STATUS", "현재 상태에서는 요청한 작업을 처리할 수 없습니다."),
     // 여러 API가 공통으로 반환하는 오류다.
     INVALID_INPUT(HttpStatus.BAD_REQUEST, "COMMON_001", "입력값이 올바르지 않습니다."),
     ACCESS_DENIED(HttpStatus.FORBIDDEN, "COMMON_002", "접근 권한이 없습니다."),
