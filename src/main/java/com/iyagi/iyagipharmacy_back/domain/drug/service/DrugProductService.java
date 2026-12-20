@@ -21,7 +21,7 @@ public class DrugProductService {
 
     public DrugSearchPage search(String query, int page) {
         String name = query.strip();
-        if (name.isEmpty() || name.length() > 255 || page < 0 || (long) page * PAGE_SIZE > Integer.MAX_VALUE) {
+        if (name.isEmpty() || name.codePointCount(0, name.length()) > 768 || page < 0 || (long) page * PAGE_SIZE > Integer.MAX_VALUE) {
             throw new BusinessException(ErrorCode.INVALID_INPUT);
         }
         var result = products.findByNameContainingIgnoreCaseOrderByNameAscIdAsc(name, PageRequest.of(page, PAGE_SIZE));

@@ -24,7 +24,7 @@ public class DrugProduct {
     private String itemCode;
 
     // 이름은 검색에 사용하며, 같은 이름의 서로 다른 품목을 허용합니다.
-    @Column(name = "name", nullable = false)
+    @Column(name = "name", nullable = false, length = 768)
     private String name;
 
     // 일반의약품·전문의약품 구분
@@ -41,17 +41,17 @@ public class DrugProduct {
     @Column(name = "strength", length = 120)
     private String strength;
 
-    // 공식 자료의 설명 원문을 MySQL TEXT 컬럼에서 읽는다.
-    @Column(name = "indications", columnDefinition = "TEXT")
+    // 공식 자료의 설명 원문을 MySQL MEDIUMTEXT 컬럼에서 읽는다.
+    @Column(name = "indications", columnDefinition = "MEDIUMTEXT")
     private String indications;
 
-    @Column(name = "directions", columnDefinition = "TEXT")
+    @Column(name = "directions", columnDefinition = "MEDIUMTEXT")
     private String directions;
 
     @Column(name = "dose_frequency", columnDefinition = "TEXT")
     private String doseFrequency;
 
-    @Column(name = "precautions", columnDefinition = "TEXT")
+    @Column(name = "precautions", columnDefinition = "MEDIUMTEXT")
     private String precautions;
 
     @Column(name = "adverse_effects", columnDefinition = "TEXT")
