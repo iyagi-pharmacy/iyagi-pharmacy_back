@@ -317,8 +317,8 @@ PATCH  /api/reminders/{reminderId}
 ### 공식 약 정보·AI
 
 ```text
-GET    /api/drugs?query=&page=
-GET    /api/drugs/{drugId}
+GET    /api/v1/drugs?query=&page=0
+GET    /api/v1/drugs/{productId}
 POST   /api/drugs/identify-photo            multipart/form-data
 POST   /api/dur/interactions/check
 GET    /api/ai/conversations?page=
