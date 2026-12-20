@@ -1,4 +1,6 @@
-package com.iyagi.iyagipharmacy_back.domain.consultation;
+package com.iyagi.iyagipharmacy_back.domain.consultation.service;
+
+import com.iyagi.iyagipharmacy_back.domain.consultation.controller.ConsultationEventsStreams;
 
 import java.util.List;
 import java.util.Map;

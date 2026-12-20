@@ -1,4 +1,4 @@
-package com.iyagi.iyagipharmacy_back.domain.consultation;
+package com.iyagi.iyagipharmacy_back.domain.consultation.controller;
 
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
