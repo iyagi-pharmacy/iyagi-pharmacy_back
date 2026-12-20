@@ -67,7 +67,12 @@ def download(db, service, endpoint, code_field, key):
     for body in get_pages(endpoint, key, number):
         page_total = int(body["totalCount"])
         if total is not None and page_total != total:
-            raise ValueError(f"{service} 수집 중 전체 건수가 변경됐습니다. 다시 실행하세요.")
+            # 이전 페이지에만 있던 품목까지 정리해야 새 목록에 섞이지 않는다.
+            with db:
+                db.execute("DELETE FROM items WHERE source=?", (service,))
+                db.execute("DELETE FROM progress WHERE source=?", (service,))
+            raise ValueError(f"{service} 전체 건수가 {total}에서 {page_total}(으)로 변경되어 "
+                             "해당 출처의 캐시를 초기화했습니다. 같은 명령을 다시 실행하면 첫 페이지부터 수집합니다.")
         total = page_total
         items = body.get("items") or []
         if isinstance(items, dict):
