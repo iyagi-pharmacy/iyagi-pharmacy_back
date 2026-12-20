@@ -65,6 +65,7 @@ class LoginApiTests {
                                 "autoLogin", false))))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.role").value("CONSUMER"))
+                .andExpect(jsonPath("$.data.fullName").value("테스트사용자"))
                 .andExpect(jsonPath("$.data.regionCode").value("11560"))
                 .andReturn().getResponse();
         Cookie cookie = login.getCookie("IYAGI_SESSION");

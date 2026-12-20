@@ -13,6 +13,8 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
+import org.springframework.core.io.Resource;
+import org.springframework.core.io.UrlResource;
 
 /** 업로드 파일을 서버의 로컬 디스크에 두고, DB에 저장할 상대 키를 반환한다. */
 @Service
@@ -33,6 +35,7 @@ public class LocalFileStorageService implements FileStorageService {
         String extension = switch (contentType == null ? "" : contentType.toLowerCase(Locale.ROOT)) {
             case "image/jpeg" -> ".jpg";
             case "image/png" -> ".png";
+            case "application/pdf" -> ".pdf";
             default -> "";
         };
         // 원본 파일명을 경로에 사용하지 않아 이름 충돌과 파일명에 의한 경로 조작을 피한다.
@@ -59,6 +62,20 @@ public class LocalFileStorageService implements FileStorageService {
     @Override
     public void delete(String storageKey) {
         remove(resolve(storageKey));
+    }
+
+    /** 저장 루트 안의 일반 파일만 다운로드 리소스로 반환한다. */
+    @Override
+    public Resource load(String storageKey) {
+        Path path = resolve(storageKey);
+        if (!Files.isRegularFile(path)) {
+            throw new BusinessException(ErrorCode.PARTNERSHIP_DOCUMENT_NOT_FOUND);
+        }
+        try {
+            return new UrlResource(path.toUri());
+        } catch (java.net.MalformedURLException exception) {
+            throw new BusinessException(ErrorCode.INTERNAL_SERVER_ERROR);
+        }
     }
 
     /** 정규화한 경로가 저장소 루트 밖을 가리키면 거절한다. */
