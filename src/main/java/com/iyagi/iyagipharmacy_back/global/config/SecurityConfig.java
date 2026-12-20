@@ -68,6 +68,8 @@ public class SecurityConfig {
                         .permitAll()
                         // 약국 관리 API에는 약국 담당자 역할을 요구한다. 개별 자원 소속 검사는 해당 API에서 수행한다.
                         .requestMatchers("/api/staff/**").hasRole("PHARMACY_STAFF")
+                        // 제휴 승인·반려는 관리자 계정만 수행한다.
+                        .requestMatchers("/api/admin/**").hasRole("ADMIN")
                         // 상담방 생성・조회, 메시지 접수, 답변 구독에는 모두 소비자 역할이 필요하다.
                         // 각 상담방이 로그인한 소비자의 소유인지는 서비스에서 별도로 검사한다.
                         .requestMatchers(
@@ -96,8 +98,11 @@ public class SecurityConfig {
                         .accessDeniedHandler((request, response, failure) -> {
                             response.setStatus(HttpStatus.FORBIDDEN.value());
                             response.setContentType("application/json;charset=UTF-8");
+                            // 관리자 경로는 일반 권한 오류와 구별할 수 있는 코드를 전달한다.
+                            ErrorCode code = request.getRequestURI().startsWith("/api/admin/")
+                                    ? ErrorCode.ADMIN_ACCESS_DENIED : ErrorCode.FORBIDDEN;
                             objectMapper.writeValue(response.getWriter(),
-                                    ApiResponse.failure("FORBIDDEN", "접근 권한이 없습니다."));
+                                    ApiResponse.failure(code.getCode(), code.getMessage()));
                         }))
                 .build();
     }

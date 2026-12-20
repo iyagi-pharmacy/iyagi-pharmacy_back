@@ -118,7 +118,10 @@ public class PharmacySearchService {
                         rows.getString("address"), "", emptyIfNull(rows.getString("phone"))),
                 "APPROVED".equals(rows.getString("partnership_status")), rows.getString("opening_hours")))
                 .stream().findFirst().map(stored -> {
-                    Place place = stored.place();
+                    Place storedPlace = stored.place();
+                    // 기존 승인 데이터에 좌표가 없으면 카카오 장소 ID를 대조해 좌표를 복구한다.
+                    Place place = stored.approved() && (storedPlace.latitude() == null || storedPlace.longitude() == null)
+                            ? restoreCoordinates(pharmacyId, storedPlace) : storedPlace;
                     PharmacyHours hours = stored.approved() ? readPartnerHours(stored.openingHours()) : null;
                     if (hours == null) {
                         hours = regionForAddress(place.address())
@@ -126,6 +129,27 @@ public class PharmacySearchService {
                     }
                     return detail(place, stored.approved() ? pharmacyId : null, hours);
                 }).orElseThrow(() -> new BusinessException(ErrorCode.PHARMACY_NOT_FOUND));
+    }
+
+    private Place restoreCoordinates(long pharmacyId, Place stored) {
+        for (String query : List.of(stored.name() + " " + stored.address(), stored.name())) {
+            for (int page = 1; page <= 3; page++) {
+                JsonNode result = searchKakaoKeyword(query, Integer.toString(page));
+                var matched = result.path("documents").valueStream()
+                        .filter(document -> stored.id().equals(document.path("id").asText("")))
+                        .findFirst();
+                if (matched.isPresent()) {
+                    Place kakaoPlace = Place.from(matched.get());
+                    // 한 번 찾은 좌표는 저장해 이후 상세 조회에서 외부 API를 다시 호출하지 않는다.
+                    jdbc.update("UPDATE pharmacies SET latitude = :latitude, longitude = :longitude WHERE id = :id",
+                            Map.of("latitude", kakaoPlace.latitude(), "longitude", kakaoPlace.longitude(), "id", pharmacyId));
+                    return new Place(stored.id(), stored.name(), kakaoPlace.latitude(), kakaoPlace.longitude(),
+                            stored.address(), stored.roadAddress(), stored.phone());
+                }
+                if (result.path("meta").path("is_end").asBoolean()) break;
+            }
+        }
+        return stored;
     }
 
     private Region requireRegion(String code) {
@@ -176,6 +200,10 @@ public class PharmacySearchService {
     }
 
     private JsonNode searchKakao(String regionName, String page) {
+        return searchKakaoKeyword(regionName + " 약국", page);
+    }
+
+    private JsonNode searchKakaoKeyword(String query, String page) {
         if (!searchConfigured) {
             throw new BusinessException(ErrorCode.PHARMACY_SEARCH_UNAVAILABLE);
         }
@@ -186,7 +214,7 @@ public class PharmacySearchService {
                             .queryParam("category_group_code", "PM9")
                             .queryParam("size", 15)
                             .queryParam("page", page)
-                            .build(regionName + " 약국"))
+                            .build(query))
                     .retrieve().body(JsonNode.class);
 
             if (result == null || !result.path("documents").isArray()

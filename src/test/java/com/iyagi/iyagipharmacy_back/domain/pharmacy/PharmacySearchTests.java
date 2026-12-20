@@ -196,7 +196,7 @@ class PharmacySearchTests {
         assertThat(hours.statusAt(ZonedDateTime.parse("2026-12-15T09:30:00+09:00"), holidays))
                 .isEqualTo(PharmacyHours.Status.CLOSED);
         assertThat(hours.statusAt(ZonedDateTime.parse("2026-12-16T09:30:00+09:00"), holidays))
-                .isEqualTo(PharmacyHours.Status.UNKNOWN);
+                .isEqualTo(PharmacyHours.Status.CLOSED);
     }
 
     @Test
@@ -318,11 +318,43 @@ class PharmacySearchTests {
     }
 
     @Test
+    void restoresMissingPartnerCoordinatesUsingMatchingKakaoPlaceId() {
+        // 승인된 약국의 좌표가 비어 있어도 카카오 장소 ID가 일치할 때만 복구한다.
+        createDetailPharmacies();
+        jdbc.getJdbcTemplate().update("""
+                INSERT INTO pharmacies VALUES (42, '8001', 'Miso Pharmacy', 'Daejeon Yuseong', NULL,
+                    NULL, NULL, 'APPROVED', NULL)
+                """);
+        var calls = new AtomicInteger();
+        var builder = RestClient.builder().requestInterceptor((request, bytes, execution) -> {
+            calls.incrementAndGet();
+            String body = """
+                    {"meta":{"is_end":true},"documents":[
+                      {"id":"other","place_name":"Miso Pharmacy","x":"1","y":"1"},
+                      {"id":"8001","place_name":"Miso Pharmacy","x":"127.123456","y":"36.123456"}
+                    ]}
+                    """;
+            var response = new MockClientHttpResponse(body.getBytes(StandardCharsets.UTF_8), HttpStatus.OK);
+            response.getHeaders().setContentType(MediaType.APPLICATION_JSON);
+            return response;
+        });
+        var service = new PharmacySearchService(regions, jdbc, builder, mock(NemcPharmacyClient.class), "key", "");
+
+        var detail = service.partnerDetail(42);
+        assertThat(detail.latitude()).isEqualTo(36.123456);
+        assertThat(detail.longitude()).isEqualTo(127.123456);
+        assertThat(jdbc.getJdbcTemplate().queryForObject("SELECT latitude FROM pharmacies WHERE id = 42", Double.class))
+                .isEqualTo(36.123456);
+        service.partnerDetail(42);
+        assertThat(calls).hasValue(1);
+    }
+
+    @Test
     void partnerDetailReadsCurrentApprovalAndPrefersRegisteredHours() {
         createDetailPharmacies();
         jdbc.getJdbcTemplate().update("""
                 INSERT INTO pharmacies VALUES (42, '8001', '제휴약국', '서울 영등포구 공공로 1', NULL,
-                    NULL, NULL, 'APPROVED', ?)
+                    37.526, 126.896, 'APPROVED', ?)
                 """, """
                 {"1":{"opensAt":"09:00","closesAt":"00:00"}}
                 """);
@@ -331,7 +363,7 @@ class PharmacySearchTests {
         assertThat(approved.pharmacyId()).isEqualTo(42L);
         assertThat(approved.partnershipApproved()).isTrue();
         assertThat(approved.openingHours()).containsEntry(1, new PharmacyHours.Hours("09:00", "24:00"));
-        assertThat(approved.latitude()).isNull();
+        assertThat(approved.latitude()).isEqualTo(37.526);
         assertThat(approved.phone()).isNull();
 
         jdbc.getJdbcTemplate().update("UPDATE pharmacies SET partnership_status = 'REJECTED' WHERE id = 42");

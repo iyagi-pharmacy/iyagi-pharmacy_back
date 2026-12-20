@@ -52,7 +52,8 @@ record PharmacyHours(Map<Integer, Hours> days) {
             return Status.OPEN;
         }
         Hours today = forDate(date, holidays);
-        if (today == null) return Status.UNKNOWN;
+        // 운영시간 자료가 있으면 오늘 일정이 없는 요일·공휴일은 휴무로 구분한다.
+        if (today == null) return days.isEmpty() ? Status.UNKNOWN : Status.CLOSED;
         boolean afterOpening = !time.isBefore(LocalTime.parse(today.opensAt()));
         boolean overnight = today.closesAt().compareTo(today.opensAt()) < 0;
         boolean beforeClosing = overnight || today.closesAt().equals("24:00")

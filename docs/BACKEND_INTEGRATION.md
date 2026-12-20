@@ -193,6 +193,73 @@ POST   /api/users/me/consents
 
 약국 검색 화면과 제휴 관리용 API 초안은 다음과 같다. 메인 지도용 구현 계약은 아래에 따로 적었다.
 
+#### 약국 개설자 제휴 신청 API (구현)
+
+`POST /api/pharmacy-partnerships`는 로그인한 소비자 계정으로 호출한다. `multipart/form-data`의
+`application` 파트에 아래 JSON을 보내고, `pharmacistLicense`와 `pharmacyRegistration` 파트에
+각각 JPG·PNG·PDF 파일 한 개를 첨부한다. 파일당 최대 5MB이며 전체 요청은 최대 11MB다.
+상태 변경 요청에는 로그인 쿠키와 CSRF 헤더가 필요하다.
+
+```json
+{
+  "externalCode": "123456789",
+  "pharmacyName": "미소약국",
+  "pharmacyAddress": "대전광역시 유성구 ...",
+  "pharmacyPhone": "042-000-0000",
+  "openingHours": {"1": {"opensAt": "09:00", "closesAt": "18:00"}},
+  "ownerName": "개설자 이름",
+  "pharmacistLicenseNumber": "면허번호",
+  "ownerConfirmed": true
+}
+```
+
+`openingHours`에는 영업하는 요일만 넣는다. `1`부터 `7`은 월요일부터 일요일이며 휴무 요일은
+생략한다. 한 요일 이상 영업해야 한다. `ownerName`은 로그인 계정의 `full_name`과 일치해야 한다.
+신청 성공 시 HTTP 201과 `data.status: "PENDING"`을 반환한다. 신청만으로는 약국 담당 권한이나
+제휴 표시가 부여되지 않는다. `GET /api/pharmacy-partnerships/me`는 가장 최근 신청을 반환하며,
+신청 내역이 없으면 `data: null`이다. 조회 응답에는 서류의 저장 키를 포함하지 않는다.
+조회 응답에는 기존 신청 정보와 `hasPharmacistLicense`, `hasPharmacyRegistration` 불리언이 포함된다.
+
+`PENDING` 또는 `REJECTED` 신청은 `PUT /api/pharmacy-partnerships/me`로 수정할 수 있다. 로그인 쿠키와
+`X-XSRF-TOKEN` 헤더가 필요하며, 요청은 최초 신청과 같은 `multipart/form-data` 형식이다.
+`application` JSON 파트는 필수이고, `pharmacistLicense`·`pharmacyRegistration` 파일 파트는
+선택이다. 생략한 파일은 기존 서류를 유지하고, 첨부한 파일만 교체한다. `PENDING` 수정은
+신청 시각과 상태를 유지한다. `REJECTED` 재신청은 같은 신청 ID를 `PENDING`으로 바꾸고 신청
+시각을 갱신하며 반려 사유와 심사 시각을 `null`로 초기화한다. 이전 서류는 DB 반영 성공 후 정리한다.
+
+`DELETE /api/pharmacy-partnerships/me`는 `PENDING` 또는 `REJECTED` 신청을 취소한다. 로그인 쿠키와
+`X-XSRF-TOKEN` 헤더가 필요하다. 취소 성공 시 HTTP 200과 `data: null`을 반환한다. 이전에
+반려된 행이 남아 있으면 함께 삭제해 이후 `GET .../me`가 `data: null`을 반환하게 한다.
+증빙 파일은 DB 삭제가 확정된 뒤 정리한다. 승인된 신청은 수정·취소할 수 없다. 신청 내역이
+없으면 `404 / PARTNERSHIP_NOT_FOUND`, 현재 상태가 허용되지 않으면 `409 / PARTNERSHIP_INVALID_STATE`다.
+DB에 `CANCELLED` 상태를 추가하지 않으므로 취소한 신청과 반려 이력은 복원할 수 없다.
+
+심사 API는 `ADMIN` 역할만 사용할 수 있다. 일반 회원가입에서는 ADMIN을 발급하지 않는다.
+`GET /api/admin/pharmacy-partnerships?status=PENDING&page=0&size=20`은 최신 신청순으로
+`content`, `page`, `size`, `totalElements`, `totalPages`를 반환한다. `status`는 생략하거나
+`PENDING`, `APPROVED`, `REJECTED` 중 선택한다. `page`는 0부터, `size`는 1~100이다.
+목록 항목에는 `id`, `pharmacyName`, `pharmacyAddress`, `ownerName`, `status`, `submittedAt`만 포함한다.
+`GET /api/admin/pharmacy-partnerships/{id}`는 신청 상세를 반환한다. 상세의 `openingHours`는
+영업 요일만 담은 JSON 객체이며, 서류 저장 키와 원본 파일명은 반환하지 않는다.
+
+`GET /api/admin/pharmacy-partnerships/{id}/documents/pharmacist-license`와
+`.../pharmacy-registration`은 서류를 첨부파일로 다운로드한다. `Content-Type`은 PDF·PNG·JPEG를
+구분하고, `Content-Disposition`에는 종류별 안전한 이름을 사용한다.
+`POST /api/admin/pharmacy-partnerships/{id}/approve`는 약국 등록·담당자 역할 변경·신청 승인 상태를
+한 트랜잭션에서 처리한다. 신청 행을 잠가 중복 심사를 방지하며, 약국 외부 ID의 고유 인덱스도
+동시 승인에서 중복을 막는다. `POST /api/admin/pharmacy-partnerships/{id}/reject`는
+`{"rejectionReason":"반려 사유"}`를 받으며, 공백을 제외한 1~500자여야 한다.
+두 POST 요청에는 세션 쿠키와 `X-XSRF-TOKEN` 헤더가 필요하다.
+관리자 계정 발급은 별도 운영 절차로 수행한다. 현재 테이블에는 심사 관리자 ID와 원본 파일명
+컬럼이 없어 이 두 값은 저장·반환하지 않는다.
+
+중복 대기 신청과 등록된 약국은 `409 / PARTNERSHIP_DUPLICATE`, 심사 완료 후 재심사는
+`409 / PARTNERSHIP_INVALID_STATE`, 잘못된 서류는 `400 / PARTNERSHIP_INVALID_FILE`이다.
+약국 외부 ID 중복은 `409 / PHARMACY_EXTERNAL_CODE_DUPLICATED`, 담당 계정 중복은
+`409 / PHARMACY_STAFF_ALREADY_ASSIGNED`, 반려 사유 오류는 `400 / REJECTION_REASON_REQUIRED`,
+관리자 권한 부족은 `403 / ADMIN_ACCESS_DENIED`를 반환한다.
+서류 내용과 신청 약국이 실제로 일치하는지는 관리자가 승인 전에 확인한다.
+
 ```text
 GET    /api/pharmacies?query=&openNow=&pickupAvailable=&lat=&lng=&page=
 POST   /api/pharmacy-partnerships
@@ -368,6 +435,16 @@ HTTP 상태는 `400` 입력 오류, `401` 미인증, `403` 권한 없음, `404` 
 - 처방전 URL은 짧은 만료시간의 서명 URL 또는 인증 스트리밍으로 제공한다.
 - 비밀번호는 단방향 해시로 저장하고 세션 원문 토큰은 저장하지 않는다.
 - 자동 로그인 기간, 제휴 심사·담당자 발급, 취소·환불, 예약 종료 후 채팅 접근, AI 첨부·결과 복원은 미확정이다. 구현 전에 API 계약에 명시한다.
+
+### 승인된 약국 제휴 해지
+
+`POST /api/pharmacy-partnerships/me/terminate`는 로그인한 `PHARMACY_STAFF`가 본인 약국의 승인된 제휴를 해지한다. 로그인 세션 쿠키와 `X-XSRF-TOKEN` 헤더가 필요하다. 진행 중 예약이 있으면 `409 / PARTNERSHIP_ACTIVE_RESERVATIONS`를 반환한다. 승인된 제휴가 없거나 이미 해지했다면 `409 / PARTNERSHIP_INVALID_STATE`를 반환한다.
+
+기존 MySQL에는 `docs/sql/add_terminated_partnership_status.sql`을 한 번 적용해 신청 상태의 `TERMINATED`를 허용해야 한다.
+
+성공 시 `200`으로 기존 신청 정보의 `data.status: "TERMINATED"`를 반환한다. 약국과 신청 기록은 보존하고, 약국은 제휴 검색에서 제외하며 담당자 연결을 해제한다. 계정 역할은 `CONSUMER`로 변경된다. 다음 `GET /api/auth/me`부터 변경된 역할과 `pharmacyId: null`이 반환된다. `GET /api/pharmacy-partnerships/me`는 `TERMINATED` 신청을 반환하며 관리자 목록도 `status=TERMINATED`로 조회할 수 있다.
+
+해지한 개설자는 증빙 서류 두 개를 다시 첨부해 `POST /api/pharmacy-partnerships`로 신규 신청할 수 있다. 신청은 새로운 ID와 `PENDING` 상태로 저장한다. 다른 계정은 해지된 약국의 외부 코드를 사용할 수 없다. 새 신청을 승인하면 기존 약국 행을 다시 `APPROVED`로 변경하므로 과거 예약의 `pharmacy_id`는 유지된다. 재신청이 반려된 뒤 수정할 때는 기존 `PUT /api/pharmacy-partnerships/me`를 사용한다.
 
 ## 9. 백엔드 구현 완료 조건
 

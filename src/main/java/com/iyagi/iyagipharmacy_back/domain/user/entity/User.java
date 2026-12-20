@@ -96,6 +96,7 @@ public class User {
     public String getLoginId() { return loginId; }
     public String getPasswordHash() { return passwordHash; }
     public String getNickname() { return nickname; }
+    public String getFullName() { return fullName; }
     public String getRegionCode() { return regionCode; }
     public Role getRole() { return role; }
 
@@ -106,6 +107,6 @@ public class User {
 
     /** 소비자와 약국 담당자의 접근 권한을 구분하는 역할이다. */
     public enum Role {
-        CONSUMER, PHARMACY_STAFF
+        CONSUMER, PHARMACY_STAFF, ADMIN
     }
 }
