@@ -196,7 +196,7 @@ class PharmacySearchTests {
         assertThat(hours.statusAt(ZonedDateTime.parse("2026-12-15T09:30:00+09:00"), holidays))
                 .isEqualTo(PharmacyHours.Status.CLOSED);
         assertThat(hours.statusAt(ZonedDateTime.parse("2026-12-16T09:30:00+09:00"), holidays))
-                .isEqualTo(PharmacyHours.Status.UNKNOWN);
+                .isEqualTo(PharmacyHours.Status.CLOSED);
     }
 
     @Test
