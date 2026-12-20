@@ -41,20 +41,20 @@ public class DrugProduct {
     @Column(name = "strength", length = 120)
     private String strength;
 
-    // 아래 형식을 나머지 TEXT 필드 4개에도 각각 적용합니다.
+    // 공식 자료의 설명 원문을 MySQL TEXT 컬럼에서 읽는다.
     @Column(name = "indications", columnDefinition = "TEXT")
     private String indications;
 
-    @Column(name = "directions")
+    @Column(name = "directions", columnDefinition = "TEXT")
     private String directions;
 
-    @Column(name = "dose_frequency")
+    @Column(name = "dose_frequency", columnDefinition = "TEXT")
     private String doseFrequency;
 
-    @Column(name = "precautions")
+    @Column(name = "precautions", columnDefinition = "TEXT")
     private String precautions;
 
-    @Column(name = "adverse_effects")
+    @Column(name = "adverse_effects", columnDefinition = "TEXT")
     private String adverseEffects;
 
     // 상세 화면과 RAG 상담이 이 품목의 공식 근거로 참조할 URL입니다.
@@ -62,10 +62,10 @@ public class DrugProduct {
     private String sourceUrl;
 
     // 낱알 식별에 사용하는 앞면·뒷면 표시와 이미지 주소입니다.
-    @Column(name = "imprint_front", length = 100)
+    @Column(name = "imprint_front", length = 120)
     private String imprintFront;
 
-    @Column(name = "imprint_back", length = 100)
+    @Column(name = "imprint_back", length = 120)
     private String imprintBack;
 
     @Column(name = "pill_image_url", length = 2048)
