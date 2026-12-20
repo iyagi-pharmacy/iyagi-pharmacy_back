@@ -15,7 +15,17 @@ import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
 import org.springframework.security.web.csrf.CookieCsrfTokenRepository;
 import org.springframework.security.web.csrf.CsrfTokenRequestAttributeHandler;
+import org.springframework.security.web.csrf.CsrfFilter;
+import org.springframework.web.filter.OncePerRequestFilter;
+import jakarta.servlet.FilterChain;
+import jakarta.servlet.ServletException;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+import java.io.IOException;
 import org.springframework.security.web.servlet.util.matcher.PathPatternRequestMatcher;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.web.cors.CorsConfiguration;
 import org.springframework.web.cors.CorsConfigurationSource;
 import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
@@ -27,6 +37,7 @@ import java.util.List;
 /** 공개 가입 경로와 인증이 필요한 경로를 구분하는 보안 설정이다. */
 @Configuration
 public class SecurityConfig {
+    private static final Logger log = LoggerFactory.getLogger(SecurityConfig.class);
 
     /** 회원가입과 가입 전 확인 API를 비로그인으로 허용한다. */
     @Bean
@@ -68,6 +79,8 @@ public class SecurityConfig {
                         .permitAll()
                         // 약국 관리 API에는 약국 담당자 역할을 요구한다. 개별 자원 소속 검사는 해당 API에서 수행한다.
                         .requestMatchers("/api/staff/**").hasRole("PHARMACY_STAFF")
+                        .requestMatchers(HttpMethod.POST, "/api/pickup-reservations/**")
+                        .hasAnyRole("CONSUMER", "PHARMACY_STAFF")
                         // 제휴 승인·반려는 관리자 계정만 수행한다.
                         .requestMatchers("/api/admin/**").hasRole("ADMIN")
                         // 상담방 생성・조회, 메시지 접수, 답변 구독에는 모두 소비자 역할이 필요하다.
@@ -81,6 +94,7 @@ public class SecurityConfig {
                         .hasRole("CONSUMER")
                         .anyRequest().authenticated())
                 .addFilterBefore(new SessionAuthenticationFilter(sessions), UsernamePasswordAuthenticationFilter.class)
+                .addFilterBefore(new PickupAccessLogFilter(), CsrfFilter.class)
                 // 소셜 가입은 폼에 발급한 세션별 일회용 헤더를 별도로 검증한다.
                 .csrf(csrf -> csrf.csrfTokenRepository(csrfRepository)
                         .csrfTokenRequestHandler(new CsrfTokenRequestAttributeHandler())
@@ -96,15 +110,38 @@ public class SecurityConfig {
                                     ApiResponse.failure(code.getCode(), code.getMessage()));
                         })
                         .accessDeniedHandler((request, response, failure) -> {
+                            if (request.getRequestURI().startsWith("/api/pickup-reservations/")) {
+                                var authentication = SecurityContextHolder.getContext().getAuthentication();
+                                log.warn("Pickup payment access denied: path={}, role={}, reason={}",
+                                        request.getRequestURI(),
+                                        authentication == null ? "NONE" : authentication.getAuthorities(),
+                                        failure.getClass().getSimpleName());
+                            }
                             response.setStatus(HttpStatus.FORBIDDEN.value());
                             response.setContentType("application/json;charset=UTF-8");
                             // 관리자 경로는 일반 권한 오류와 구별할 수 있는 코드를 전달한다.
                             ErrorCode code = request.getRequestURI().startsWith("/api/admin/")
-                                    ? ErrorCode.ADMIN_ACCESS_DENIED : ErrorCode.FORBIDDEN;
+                                    ? ErrorCode.ADMIN_ACCESS_DENIED
+                                    : request.getRequestURI().startsWith("/api/staff/pickup-reservations")
+                                            ? ErrorCode.RESERVATION_ACCESS_DENIED : ErrorCode.FORBIDDEN;
                             objectMapper.writeValue(response.getWriter(),
                                     ApiResponse.failure(code.getCode(), code.getMessage()));
                         }))
                 .build();
+    }
+
+    private static final class PickupAccessLogFilter extends OncePerRequestFilter {
+        @Override
+        protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
+                throws ServletException, IOException {
+            chain.doFilter(request, response);
+            if (response.getStatus() == 403 && request.getRequestURI().startsWith("/api/pickup-reservations/")) {
+                boolean sessionCookiePresent = request.getCookies() != null && Arrays.stream(request.getCookies())
+                        .anyMatch(cookie -> "IYAGI_SESSION".equals(cookie.getName()));
+                log.warn("Pickup payment request rejected with 403: path={}, sessionCookiePresent={}, csrfHeaderPresent={}",
+                        request.getRequestURI(), sessionCookiePresent, request.getHeader("X-XSRF-TOKEN") != null);
+            }
+        }
     }
 
     /** 허용된 프론트 주소에만 쿠키를 포함한 교차 출처 요청을 허용한다. */
