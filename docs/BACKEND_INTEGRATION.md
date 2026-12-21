@@ -351,7 +351,9 @@ POST   /api/staff/reservations/{reservationId}/reject
 POST   /api/staff/reservations/{reservationId}/complete
 ```
 
-`confirm`은 예약 상태 변경과 채팅방 생성을 하나의 트랜잭션으로 처리한다. `complete`는 선택적 `onSitePaymentAmount`를 받는다.
+`confirm`은 예약 상태 변경과 채팅방 생성을 하나의 트랜잭션으로 처리한다. 수령 완료 요청 `POST /api/staff/pickup-reservations/{reservationId}/complete`는 현장에서 받은 금액을 원 단위 정수 `additionalPaymentAmount`로 받는다.
+
+소비자 예약 목록 `GET /api/pickup-reservations`의 `data.content[]`와 예약 상세 `GET /api/pickup-reservations/{reservationId}`의 `data`는 `additionalPaymentAmount`를 반환한다. `COMPLETED`에서는 예약금을 제외한 현장 결제액이며, 현장 결제액이 없으면 `0`이다. 다른 상태에서는 `null`이다.
 
 ### 예약 채팅
 
