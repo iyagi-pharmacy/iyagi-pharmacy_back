@@ -102,7 +102,14 @@ public class PickupReservationService {
         if (attempts.isEmpty()) throw new BusinessException(ErrorCode.PAYMENT_ATTEMPT_NOT_FOUND);
         Attempt attempt = attempts.getFirst();
         if (attempt.consumerId() != user.getId()) throw new BusinessException(ErrorCode.FORBIDDEN);
-        if (attempt.reservationId() != null) return new Confirmation(attempt.reservationId(), "PENDING_CONFIRMATION", "PAID");
+        if (attempt.reservationId() != null) {
+            return jdbc.queryForObject("""
+                    SELECT r.status, p.status AS payment_status
+                    FROM pickup_reservations r JOIN payments p ON p.reservation_id = r.id
+                    WHERE r.id = ? AND p.transaction_key = ?
+                    """, (rs, row) -> new Confirmation(attempt.reservationId(), rs.getString("status"),
+                    rs.getString("payment_status")), attempt.reservationId(), attempt.orderId());
+        }
         if (!"READY".equals(attempt.status()) || attempt.amount() != DEPOSIT)
             throw new BusinessException(ErrorCode.PAYMENT_VERIFICATION_FAILED);
         if (attempt.provider() != Provider.KAKAO_PAY)
@@ -214,7 +221,8 @@ public class PickupReservationService {
         List<ReservationListItem> content = jdbc.query("""
                 SELECT r.id, r.pharmacy_id, p.name AS pharmacy_name, r.pickup_at, r.status,
                        r.prescription_storage_key, r.prescription_original_name, r.request_memo, r.created_at,
-                       pay.amount AS payment_amount, pay.status AS payment_status
+                       pay.amount AS payment_amount, pay.status AS payment_status,
+                       r.status_reason, r.closed_at, pay.refund_status, pay.refund_amount, pay.refunded_at
                 FROM pickup_reservations r JOIN pharmacies p ON p.id = r.pharmacy_id
                 LEFT JOIN payments pay ON pay.id = (
                     SELECT latest.id FROM payments latest WHERE latest.reservation_id = r.id
@@ -241,7 +249,8 @@ public class PickupReservationService {
                 SELECT r.id, r.pharmacy_id, p.name AS pharmacy_name, r.consumer_id,
                        u.full_name AS consumer_name, r.pickup_at, r.status,
                        r.prescription_storage_key, r.prescription_original_name, r.request_memo, r.created_at,
-                       pay.amount AS payment_amount, pay.status AS payment_status
+                       pay.amount AS payment_amount, pay.status AS payment_status,
+                       r.status_reason, r.closed_at, pay.refund_status, pay.refund_amount, pay.refunded_at
                 FROM pickup_reservations r JOIN pharmacies p ON p.id = r.pharmacy_id
                 JOIN users u ON u.id = r.consumer_id
                 LEFT JOIN payments pay ON pay.id = (
@@ -284,11 +293,13 @@ public class PickupReservationService {
                 staff ? null : rs.getLong("pharmacy_id"), staff ? null : rs.getString("pharmacy_name"),
                 staff ? rs.getLong("consumer_id") : null, staff ? rs.getString("consumer_name") : null,
                 atSeoul(rs.getTimestamp("pickup_at")), rs.getString("status"),
-                prescriptionFileName(rs.getString("prescription_storage_key"),
+                staff && "REJECTED".equals(rs.getString("status")) ? null : prescriptionFileName(rs.getString("prescription_storage_key"),
                         rs.getString("prescription_original_name")), rs.getString("request_memo"),
                 rs.getObject("payment_amount") == null ? null : rs.getInt("payment_amount"),
                 rs.getString("payment_status"),
-                atSeoul(rs.getTimestamp("created_at")));
+                atSeoul(rs.getTimestamp("created_at")), rs.getString("status_reason"),
+                atSeoul(rs.getTimestamp("closed_at")), PickupRefundService.publicStatus(rs.getString("refund_status")),
+                rs.getObject("refund_amount", Integer.class), atSeoul(rs.getTimestamp("refunded_at")));
     }
 
     private String reservationNumber(long id) { return "DL-%04d".formatted(id); }
@@ -324,6 +335,7 @@ public class PickupReservationService {
                        p.id AS pharmacy_id, p.name AS pharmacy_name, p.address AS pharmacy_address,
                        p.phone AS pharmacy_phone, u.id AS consumer_id, u.full_name AS consumer_name,
                        pay.id AS payment_id, pay.amount AS payment_amount, pay.status AS payment_status,
+                       r.status_reason, r.closed_at, pay.refund_status, pay.refund_amount, pay.refunded_at,
                        pay.paid_at AS payment_paid_at, attempt.provider AS payment_provider
                 FROM pickup_reservations r
                 JOIN pharmacies p ON p.id = r.pharmacy_id
@@ -339,7 +351,8 @@ public class PickupReservationService {
                         rs.getString("pharmacy_address"), rs.getString("pharmacy_phone")),
                 new ConsumerInfo(rs.getLong("consumer_id"), rs.getString("consumer_name")),
                 atSeoul(rs.getTimestamp("pickup_at")),
-                new PrescriptionInfo(prescriptionFileName(rs.getString("prescription_storage_key"),
+                "REJECTED".equals(rs.getString("status")) && rs.getLong("consumer_id") != user.getId()
+                        ? null : new PrescriptionInfo(prescriptionFileName(rs.getString("prescription_storage_key"),
                         rs.getString("prescription_original_name"))),
                 rs.getString("request_memo"),
                 rs.getObject("payment_id") == null ? null : new PaymentInfo(
@@ -347,7 +360,10 @@ public class PickupReservationService {
                         rs.getInt("payment_amount"), rs.getString("payment_status"),
                         atSeoul(rs.getTimestamp("payment_paid_at"))),
                 atSeoul(rs.getTimestamp("confirmed_at")), atSeoul(rs.getTimestamp("completed_at")),
-                atSeoul(rs.getTimestamp("created_at"))), reservationId);
+                atSeoul(rs.getTimestamp("created_at")), rs.getString("status_reason"),
+                atSeoul(rs.getTimestamp("closed_at")), PickupRefundService.publicStatus(rs.getString("refund_status")),
+                rs.getObject("refund_amount", Integer.class), atSeoul(rs.getTimestamp("refunded_at")),
+                rs.getString("payment_status")), reservationId);
     }
 
     private OffsetDateTime atSeoul(Timestamp value) {
@@ -369,7 +385,9 @@ public class PickupReservationService {
     }
 
     public Resource prescription(User user, long reservationId) {
-        detail(user, reservationId);
+        Reservation reservation = detail(user, reservationId);
+        if ("REJECTED".equals(reservation.status()) && reservation.consumerId() != user.getId())
+            throw new BusinessException(ErrorCode.RESERVATION_ACCESS_DENIED);
         String key = jdbc.queryForObject("SELECT prescription_storage_key FROM pickup_reservations WHERE id = ?",
                 String.class, reservationId);
         return storage.load(key);
@@ -398,7 +416,9 @@ public class PickupReservationService {
     public record ReservationDetail(long reservationId, String reservationNumber, String status,
             PharmacyInfo pharmacy, ConsumerInfo consumer, OffsetDateTime pickupAt,
             PrescriptionInfo prescription, String requestMemo, PaymentInfo payment,
-            OffsetDateTime confirmedAt, OffsetDateTime completedAt, OffsetDateTime createdAt) { }
+            OffsetDateTime confirmedAt, OffsetDateTime completedAt, OffsetDateTime createdAt,
+            String statusReason, OffsetDateTime closedAt, String refundStatus, Integer refundAmount,
+            OffsetDateTime refundedAt, String paymentStatus) { }
     public record PharmacyInfo(long pharmacyId, String name, String address, String phone) { }
     public record ConsumerInfo(long consumerId, String name) { }
     public record PrescriptionInfo(String fileName) { }
@@ -408,7 +428,9 @@ public class PickupReservationService {
     public record ReservationListItem(long reservationId, String reservationNumber,
             Long pharmacyId, String pharmacyName, Long consumerId, String consumerName,
             OffsetDateTime pickupAt, String status, String prescriptionFileName, String requestMemo,
-            Integer paymentAmount, String paymentStatus, OffsetDateTime createdAt) { }
+            Integer paymentAmount, String paymentStatus, OffsetDateTime createdAt,
+            String statusReason, OffsetDateTime closedAt, String refundStatus, Integer refundAmount,
+            OffsetDateTime refundedAt) { }
     public record ActiveReservation(long reservationId, String reservationNumber, long pharmacyId,
             String pharmacyName, OffsetDateTime pickupAt, String status, String paymentStatus) { }
     private record Attempt(long consumerId, long pharmacyId, LocalDateTime pickupAt, String memo, String fileKey,

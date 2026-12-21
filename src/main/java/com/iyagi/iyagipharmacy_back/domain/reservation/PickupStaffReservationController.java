@@ -44,6 +44,14 @@ public class PickupStaffReservationController {
                 .body(file.resource());
     }
 
+    public record RejectRequest(String statusReason) { }
+
+    @PostMapping("/api/staff/pickup-reservations/{reservationId}/reject")
+    public ApiResponse<PickupStaffReservationService.Rejected> reject(@AuthenticationPrincipal User staff,
+            @PathVariable long reservationId, @RequestBody(required = false) RejectRequest request) {
+        return ApiResponse.success(service.reject(staff, reservationId, request == null ? null : request.statusReason()));
+    }
+
     @PostMapping("/api/staff/pickup-reservations/{reservationId}/confirm")
     public ApiResponse<PickupStaffReservationService.Confirmed> confirm(@AuthenticationPrincipal User staff,
             @PathVariable long reservationId) {
