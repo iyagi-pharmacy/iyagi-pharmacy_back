@@ -5,8 +5,10 @@ import com.iyagi.iyagipharmacy_back.domain.consultation.service.ConsultationServ
 import com.iyagi.iyagipharmacy_back.domain.consultation.service.SymptomConsultation;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import static org.mockito.Mockito.when;
+import com.iyagi.iyagipharmacy_back.domain.consultation.dto.ConsultationCard;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.List;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -528,7 +530,7 @@ class ConsultationApiTests {
         String roomUrl = "/api/v1/ai/conversations/" + conversationId;
 
         String expectedReply = "증상이 언제 시작됐나요?";
-        when(symptoms.answer("저장된 답변을 다시 보고 싶어요."))
+        when(symptoms.answer("저장된 답변을 다시 보고 싶어요.", List.of()))
                 .thenReturn(SymptomConsultation.Reply.text(expectedReply));
 
         // 실제 사용자와 같은 경로로 질문을 보낸다. 202는 질문 접수가 끝났다는 뜻이다.
@@ -587,14 +589,28 @@ class ConsultationApiTests {
                 .required("jobId").asLong();
 
         // 두 번째에 다른 문구를 전달해 중복 추가뿐 아니라 기존 답변을 덮어쓰는 경우도 잡는다.
-        assertThat(consultationService.saveFinalReply(conversationId, jobId, "첫 번째 답변"))
+        var cards = List.of(
+                new ConsultationCard(83L, "첫 품목", "효능 가", "식약처", "url-a", null, null, null),
+                new ConsultationCard(19L, "두 번째 품목", "효능 나", "식약처", "url-b", "주의 원문", null, null));
+        assertThat(consultationService.saveFinalReply(conversationId, jobId, "첫 번째 답변", cards))
                 .isTrue();
-        assertThat(consultationService.saveFinalReply(conversationId, jobId, "재시도 답변"))
+        assertThat(consultationService.saveFinalReply(conversationId, jobId, "재시도 답변", List.of()))
                 .isFalse();
+
+        // 다음 질문은 같은 방의 두 후보만 같은 순서로 본다. 더 이른 시점이나 다른 방은 제외한다.
+        assertThat(consultationService.historyBefore(conversationId, 3).getLast().candidates())
+                .extracting(candidate -> candidate.productId()).containsExactly(83L, 19L);
+        assertThat(consultationService.historyBefore(conversationId, 2)).hasSize(1);
+        assertThat(consultationService.historyBefore(createConversation(owner), 3)).isEmpty();
 
         // 상세 이력에는 사용자 질문 한 건과 처음 저장한 AI 답변 한 건만 있어야 한다.
         mvc.perform(get(roomUrl).cookie(owner))
                 .andExpect(status().isOk())
+                .andExpect(jsonPath("$.results.length()").value(2))
+                .andExpect(jsonPath("$.results[0].productId").value(83))
+                .andExpect(jsonPath("$.results[1].productId").value(19))
+                .andExpect(jsonPath("$.results[1].messageId").value(2))
+                .andExpect(jsonPath("$.results[1].precautions").value("주의 원문"))
                 .andExpect(jsonPath("$.messages.length()").value(2))
                 .andExpect(jsonPath("$.messages[0].role").value("USER"))
                 .andExpect(jsonPath("$.messages[1].role").value("ASSISTANT"))

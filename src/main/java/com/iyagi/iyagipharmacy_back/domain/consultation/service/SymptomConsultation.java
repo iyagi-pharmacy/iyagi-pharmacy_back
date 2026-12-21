@@ -1,5 +1,6 @@
 package com.iyagi.iyagipharmacy_back.domain.consultation.service;
 
+import com.iyagi.iyagipharmacy_back.domain.consultation.dto.ConsultationCard;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -8,7 +9,7 @@ import org.springframework.stereotype.Service;
 @Service
 public class SymptomConsultation {
     private static final String NO_EVIDENCE = "입력한 증상에 맞는 공식 효능 근거를 충분히 찾지 못했어요. 약사와 상담해 주세요.";
-    public record Reply(List<String> chunks, List<SymptomEvidenceRepository.Card> cards) {
+    public record Reply(List<String> chunks, List<ConsultationCard> cards) {
         public static Reply text(String text) {
             return new Reply(List.of(text), List.of());
         }
@@ -22,16 +23,41 @@ public class SymptomConsultation {
         this.repository = repository;
     }
 
-    public Reply answer(String question) {
-        var plan = model.plan(question);
+    public Reply answer(String question, List<ConversationTurn> history) {
+        var plan = model.plan(question, history);
         return switch (plan.route()) {
             case URGENT -> Reply.text("응급 평가가 필요할 수 있어요. 즉시 가까운 응급실이나 지역 응급서비스에 도움을 요청하세요.");
             case CLARIFY -> Reply.text("가장 불편한 증상은 무엇인가요? 언제 시작됐고 어느 정도로 불편한지 알려주세요.");
-            case SEARCH -> search(question, plan.terms());
+            case SEARCH -> search(question, plan.terms(), history);
+            case FOLLOW_UP -> followUp(plan.reference(), history);
         };
     }
 
-    private Reply search(String question, List<String> terms) {
+    private Reply followUp(SymptomModel.Reference ref, List<ConversationTurn> history) {
+        var clarify = Reply.text("어느 후보의 어떤 정보가 궁금하신가요? 후보 번호나 품목명과 확인할 항목을 알려주세요.");
+        if (ref == null || ref.messageId() == null || ref.position() == null || ref.field() == null) {
+            return clarify;
+        }
+        for (var turn : history) {
+            if (turn.messageId() != ref.messageId() || !"ASSISTANT".equals(turn.role())) {
+                continue;
+            }
+            if (ref.position() < 1 || ref.position() > turn.candidates().size()) {
+                return clarify;
+            }
+            Long productId = turn.candidates().get(ref.position() - 1).productId();
+            if (productId == null) {
+                return Reply.text("이전 카드에 품목 식별자가 없어 공식 정보를 확인하기 어려워요. 품목을 다시 검색해 주세요.");
+            }
+            // 카드 스냅샷은 참조 대상을 고르는 데만 사용하고, 답변은 현재 공식 문서로 구성한다.
+            return repository.findDocument(productId, ref.field().name())
+                    .map(doc -> Reply.text(doc.name() + "\n" + doc.content() + "\n출처: " + doc.sourceName() + " " + doc.sourceUrl()))
+                    .orElseGet(() -> Reply.text("해당 품목에서 요청하신 항목의 공식 자료를 찾지 못했어요."));
+        }
+        return clarify;
+    }
+
+    private Reply search(String question, List<String> terms, List<ConversationTurn> history) {
         String query = String.join(" ", terms.stream().filter(Objects::nonNull).map(String::strip)
                 .filter(term -> !term.isEmpty() && term.length() <= 40).distinct().limit(6).toList());
         if (query.isEmpty()) {
@@ -47,9 +73,9 @@ public class SymptomConsultation {
             passages.add(new SymptomModel.Passage(passages.size() + 1, text.substring(0, Math.min(text.length(), 1400))));
         }
 
-        var cards = new ArrayList<SymptomEvidenceRepository.Card>();
+        var cards = new ArrayList<ConsultationCard>();
         var chunks = new ArrayList<String>();
-        for (var match : model.select(question, passages).matches()) {
+        for (var match : model.select(question, passages, history).matches()) {
             if (match == null || match.number() < 1 || match.number() > candidates.size()) {
                 continue;
             }

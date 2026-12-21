@@ -52,14 +52,14 @@ public class ConsultationReplyWorker {
                 return;
             }
 
-            var reply = symptoms.answer(event.question());
+            var reply = symptoms.answer(event.question(), consultationService.historyBefore(roomId, jobId));
             for (String chunk : reply.chunks()) {
                 streams.send(roomId, "delta", Map.of("jobId", jobId, "text", chunk));
             }
             streams.send(roomId, "result", Map.of("jobId", jobId, "cards", reply.cards()));
 
             // 이미 일부 텍스트를 전송했더라도 최종 답변 저장까지 성공해야 완료로 처리한다.
-            saved = consultationService.saveFinalReply(roomId, jobId, String.join("", reply.chunks()));
+            saved = consultationService.saveFinalReply(roomId, jobId, String.join("", reply.chunks()), reply.cards());
         } catch (RuntimeException e) {
             // 클라이언트에는 해당 질문의 ID와 공통 오류 메시지를 보낸다.
             streams.send(roomId, "error", Map.of(

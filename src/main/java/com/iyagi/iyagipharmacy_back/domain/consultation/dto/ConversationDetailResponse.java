@@ -29,6 +29,10 @@ public record ConversationDetailResponse(
             String title,
             String description,
             String sourceName,
-            String sourceUrl
+            String sourceUrl,
+            Long productId,
+            String precautions,
+            String directions,
+            String adverseEffects
     ) {}
 }

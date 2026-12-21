@@ -17,7 +17,7 @@ class ConsultationReplyWorkerTests {
 
     @BeforeEach
     void prepareAnswer() {
-        when(symptoms.answer("질문")).thenReturn(SymptomConsultation.Reply.text("답변"));
+        when(symptoms.answer(eq("질문"), anyList())).thenReturn(SymptomConsultation.Reply.text("답변"));
     }
 
     // 같은 작업을 두 번 처리해도 처음 저장한 시점에만 done을 보내는지 확인한다.
@@ -32,7 +32,7 @@ class ConsultationReplyWorkerTests {
         var doneData = Map.of("jobId", 3L);
 
         // 같은 방·같은 질문에 대해 첫 저장은 성공하고 재시도는 중복으로 처리한다.
-        when(service.saveFinalReply(eq(7L), eq(3L), anyString()))
+        when(service.saveFinalReply(eq(7L), eq(3L), anyString(), anyList()))
                 .thenReturn(true, false);
 
         when(service.tryStartReply(7L, 3L)).thenReturn(true, false);
@@ -54,7 +54,7 @@ class ConsultationReplyWorkerTests {
         var event = new ConsultationReplyWorker.MessageAccepted(7L, 3L, "질문");
 
         // DB를 실제로 중단하지 않고, 최종 답변을 저장하는 시점에만 실패를 재현한다.
-        when(service.saveFinalReply(eq(7L), eq(3L), anyString()))
+        when(service.saveFinalReply(eq(7L), eq(3L), anyString(), anyList()))
                 .thenThrow(new DataAccessResourceFailureException("테스트용 저장 실패"));
 
         when(service.tryStartReply(7L, 3L)).thenReturn(true);
@@ -81,7 +81,7 @@ class ConsultationReplyWorkerTests {
         var event = new ConsultationReplyWorker.MessageAccepted(7L, 3L, "질문");
 
         // 첫 저장은 실패한다. 워커가 다시 저장을 시도한다면 이번에는 성공하도록 설정한다.
-        when(service.saveFinalReply(eq(7L), eq(3L), anyString()))
+        when(service.saveFinalReply(eq(7L), eq(3L), anyString(), anyList()))
                 .thenThrow(new DataAccessResourceFailureException("테스트용 저장 실패"))
                 .thenReturn(true);
 
@@ -96,7 +96,7 @@ class ConsultationReplyWorkerTests {
                 "code", "AI_JOB_FAILED",
                 "message", "요청을 처리하지 못했습니다."
         ));
-        verify(service, times(1)).saveFinalReply(eq(7L), eq(3L), anyString());
+        verify(service, times(1)).saveFinalReply(eq(7L), eq(3L), anyString(), anyList());
         verify(streams, never()).send(7L, "done", Map.of("jobId", 3L));
     }
 
@@ -121,6 +121,6 @@ class ConsultationReplyWorkerTests {
 
         // 시작 단계에서 실패했으므로 delta, result, done도 전송되지 않아야 한다.
         verifyNoMoreInteractions(streams);
-        verify(service, never()).saveFinalReply(eq(7L), eq(3L), anyString());
+        verify(service, never()).saveFinalReply(eq(7L), eq(3L), anyString(), anyList());
     }
 }

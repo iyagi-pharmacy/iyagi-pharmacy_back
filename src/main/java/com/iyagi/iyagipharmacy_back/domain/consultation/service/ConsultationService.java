@@ -1,5 +1,6 @@
 package com.iyagi.iyagipharmacy_back.domain.consultation.service;
 
+import com.iyagi.iyagipharmacy_back.domain.consultation.dto.ConsultationCard;
 import com.iyagi.iyagipharmacy_back.domain.consultation.dto.ConsultationMessageRequest;
 import com.iyagi.iyagipharmacy_back.domain.consultation.dto.ConsultationMessageResponse;
 import com.iyagi.iyagipharmacy_back.domain.consultation.dto.ConversationDetailResponse;
@@ -171,10 +172,11 @@ public class ConsultationService {
 
                 // 카드가 있는 메시지는 상세 응답의 results에도 담고, 원래 메시지 ID를 보존한다.
                 if (entry.results() != null) {
-                    for (StoredResult card : entry.results()) {
+                    for (ConsultationCard card : entry.results()) {
                         results.add(new ConversationDetailResponse.ResultCard(
                                 entry.messageId(), card.title(), card.description(),
-                                card.sourceName(), card.sourceUrl()
+                                card.sourceName(), card.sourceUrl(), card.productId(),
+                                card.precautions(), card.directions(), card.adverseEffects()
                         ));
                     }
                 }
@@ -200,7 +202,7 @@ public class ConsultationService {
             String text,
             OffsetDateTime createdAt,
             List<StoredAttachment> attachments,
-            List<StoredResult> results
+            List<ConsultationCard> results
     ) {
     }
 
@@ -208,13 +210,28 @@ public class ConsultationService {
     private record StoredAttachment(String fileName) {
     }
 
-    @JsonIgnoreProperties(ignoreUnknown = true)
-    private record StoredResult(
-            String title,
-            String description,
-            String sourceName,
-            String sourceUrl
-    ) {
+    private static final int CONTEXT_MESSAGES = 20;
+    private static final int CONTEXT_TEXT_LENGTH = 1200;
+
+    // 질문을 보낸 시점에 이미 화면에 표시될 수 있었던 메시지만 문맥에 포함한다.
+    // 같은 방의 후속 작업이 먼저 완료돼도 미래 답변이 이 질문의 후보로 섞이지 않는다.
+    @Transactional(readOnly = true)
+    public List<ConversationTurn> historyBefore(long roomId, long questionId) {
+        String json = jdbc.queryForObject("SELECT messages FROM ai_conversations WHERE id = ?", String.class, roomId);
+        List<StoredMessage> entries = objectMapper.readValue(json, new TypeReference<List<StoredMessage>>() {});
+        var turns = new ArrayList<ConversationTurn>();
+        for (StoredMessage entry : entries) {
+            if (entry.messageId() >= questionId) {
+                break;
+            }
+            var candidates = entry.results() == null || !"ASSISTANT".equals(entry.role())
+                    ? List.<ConversationTurn.Candidate>of()
+                    : entry.results().stream().map(c -> new ConversationTurn.Candidate(c.productId(), c.title())).toList();
+            String text = entry.text() == null ? "" : entry.text();
+            turns.add(new ConversationTurn(entry.messageId(), entry.role(),
+                    text.substring(0, Math.min(text.length(), CONTEXT_TEXT_LENGTH)), candidates));
+        }
+        return turns.subList(Math.max(0, turns.size() - CONTEXT_MESSAGES), turns.size());
     }
 
     private record Cursor(LocalDateTime updatedAt, long id) {
@@ -368,7 +385,7 @@ public class ConsultationService {
 
     // 해당 질문의 최종 답변을 처음 저장했으면 true, 이미 저장돼 있으면 false를 반환한다.
     @Transactional
-    public boolean saveFinalReply(long conversationId, long jobId, String text) {
+    public boolean saveFinalReply(long conversationId, long jobId, String text, List<ConsultationCard> cards) {
         String historyJson = jdbc.queryForObject("""
             SELECT messages
             FROM ai_conversations
@@ -405,7 +422,7 @@ public class ConsultationService {
                 "role", "ASSISTANT",
                 "text", text,
                 "createdAt", OffsetDateTime.now(DB_ZONE).toString(),
-                "results", List.of()
+                "results", cards
         ));
 
         saveHistory(conversationId, history);
