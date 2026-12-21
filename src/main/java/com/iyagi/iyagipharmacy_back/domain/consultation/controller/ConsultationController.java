@@ -1,10 +1,17 @@
-package com.iyagi.iyagipharmacy_back.domain.consultation;
+package com.iyagi.iyagipharmacy_back.domain.consultation.controller;
+
+import com.iyagi.iyagipharmacy_back.domain.consultation.dto.ConsultationCreateRequest;
+import com.iyagi.iyagipharmacy_back.domain.consultation.dto.ConsultationCreateResponse;
+import com.iyagi.iyagipharmacy_back.domain.consultation.dto.ConsultationMessageRequest;
+import com.iyagi.iyagipharmacy_back.domain.consultation.dto.ConsultationMessageResponse;
+import com.iyagi.iyagipharmacy_back.domain.consultation.dto.ConversationDetailResponse;
+import com.iyagi.iyagipharmacy_back.domain.consultation.dto.ConversationListResponse;
+import com.iyagi.iyagipharmacy_back.domain.consultation.service.ConsultationService;
 
 import java.io.IOException;
 import com.iyagi.iyagipharmacy_back.domain.user.entity.User;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
-import jakarta.validation.constraints.NotNull;
 
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -36,12 +43,12 @@ public class ConsultationController {
     // 상담 생성
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
-    public CreateResponse create(
+    public ConsultationCreateResponse create(
             @AuthenticationPrincipal User user,
-            @Valid @RequestBody CreateRequest request
+            @Valid @RequestBody ConsultationCreateRequest request
     ) {
         long id = consultationService.create(user.getId(), request.mode().name());
-        return new CreateResponse(id);
+        return new ConsultationCreateResponse(id);
     }
 
     // 상담 조회
@@ -93,12 +100,4 @@ public class ConsultationController {
 
         return emitter;
     }
-
-    public enum Mode {
-        SYMPTOM
-    }
-
-    public record CreateRequest(@NotNull Mode mode) {}
-
-    public record CreateResponse(long conversationId) {}
 }
