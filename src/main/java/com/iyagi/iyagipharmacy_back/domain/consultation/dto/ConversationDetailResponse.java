@@ -34,6 +34,10 @@ public record ConversationDetailResponse(
             Long productId,
             String precautions,
             String directions,
-            String adverseEffects
+            String adverseEffects,
+            String name,
+            String type,
+            List<ConsultationCard.Clue> matchedClues,
+            List<ConsultationCard.Source> sources
     ) {}
 }

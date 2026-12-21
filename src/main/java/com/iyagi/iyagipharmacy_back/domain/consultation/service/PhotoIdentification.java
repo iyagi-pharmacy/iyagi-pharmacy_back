@@ -1,5 +1,7 @@
 package com.iyagi.iyagipharmacy_back.domain.consultation.service;
 
+import com.iyagi.iyagipharmacy_back.domain.consultation.dto.ConsultationCard.Clue;
+import com.iyagi.iyagipharmacy_back.domain.consultation.dto.ConsultationCard.Source;
 import java.util.LinkedHashMap;
 import java.util.List;
 import org.springframework.stereotype.Service;
@@ -7,8 +9,6 @@ import org.springframework.stereotype.Service;
 @Service
 public class PhotoIdentification {
     public enum Status { CANDIDATES, UNREADABLE, NO_MATCH, TOO_MANY }
-    public record Clue(String field, String value) {}
-    public record Source(String name, String url) {}
     public record Candidate(long productId, String name, String type, List<Clue> matchedClues, List<Source> sources) {}
     public record Result(Status status, String message, List<Candidate> cards) {}
 

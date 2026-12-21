@@ -6,6 +6,8 @@ import static org.mockito.Mockito.*;
 import com.iyagi.iyagipharmacy_back.domain.consultation.service.PhotoClues.Item;
 import com.iyagi.iyagipharmacy_back.domain.consultation.service.PhotoClues.Kind;
 import com.iyagi.iyagipharmacy_back.domain.consultation.service.PhotoIdentification.*;
+import com.iyagi.iyagipharmacy_back.domain.consultation.dto.ConsultationCard.Clue;
+import com.iyagi.iyagipharmacy_back.domain.consultation.dto.ConsultationCard.Source;
 import com.iyagi.iyagipharmacy_back.global.exception.BusinessException;
 import com.iyagi.iyagipharmacy_back.global.exception.ErrorCode;
 import java.nio.file.Files;

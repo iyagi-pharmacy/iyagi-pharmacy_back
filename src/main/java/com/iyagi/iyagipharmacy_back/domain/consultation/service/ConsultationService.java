@@ -6,6 +6,7 @@ import com.iyagi.iyagipharmacy_back.domain.consultation.dto.ConsultationMessageR
 import com.iyagi.iyagipharmacy_back.domain.consultation.dto.ConversationDetailResponse;
 import com.iyagi.iyagipharmacy_back.domain.consultation.dto.ConversationListResponse;
 
+import com.iyagi.iyagipharmacy_back.domain.consultation.dto.ConsultationMode;
 import java.sql.PreparedStatement;
 import java.sql.Statement;
 import java.util.Objects;
@@ -38,15 +39,18 @@ public class ConsultationService {
     private final JdbcTemplate jdbc;
     private final ObjectMapper objectMapper;
     private final ApplicationEventPublisher eventPublisher;
+    private final PhotoFiles photos;
 
     public ConsultationService(
             JdbcTemplate jdbc,
             ObjectMapper objectMapper,
-            ApplicationEventPublisher eventPublisher
+            ApplicationEventPublisher eventPublisher,
+            PhotoFiles photos
     ) {
         this.jdbc = jdbc;
         this.objectMapper = objectMapper;
         this.eventPublisher = eventPublisher;
+        this.photos = photos;
     }
 
     // 상담 생성
@@ -177,7 +181,8 @@ public class ConsultationService {
                         results.add(new ConversationDetailResponse.ResultCard(
                                 entry.messageId(), card.title(), card.description(),
                                 card.sourceName(), card.sourceUrl(), card.productId(),
-                                card.precautions(), card.directions(), card.adverseEffects()
+                                card.precautions(), card.directions(), card.adverseEffects(),
+                                card.name(), card.type(), card.matchedClues(), card.sources()
                         ));
                     }
                 }
@@ -290,6 +295,13 @@ public class ConsultationService {
         // 저장 경로 자체에서 권한을 확인한다. 타인의 요청이면 DB를 수정하기 전에 종료한다.
         requireOwner(userId, conversationId);
 
+        boolean photo = request.mode() == ConsultationMode.PHOTO;
+        if (photo != (request.fileId() != null)) {
+            throw new BusinessException(ErrorCode.INVALID_INPUT);
+        }
+        // 먼저 사진을 검사해 상담 행을 잠근 동안 디스크 읽기와 디코딩을 하지 않는다.
+        if (photo) photos.verified(userId, request.fileId());
+
         String historyJson = jdbc.queryForObject("""
                 SELECT messages
                 FROM ai_conversations
@@ -305,6 +317,20 @@ public class ConsultationService {
                 }
         );
 
+        // 같은 방에서 전송을 재시도하면 새 작업을 발행하지 않고 최초 접수 결과를 돌려준다.
+        if (photo) {
+            for (var entry : history) {
+                if (!"USER".equals(entry.get("role")) || !request.clientMessageId().equals(entry.get("clientMessageId"))) continue;
+                if (!request.mode().name().equals(entry.get("mode")) || !request.text().equals(entry.get("text"))
+                        || !request.fileId().equals(number(entry.get("fileId")))) {
+                    throw new BusinessException(ErrorCode.INVALID_INPUT);
+                }
+                return new ConsultationMessageResponse(number(entry.get("jobId")),
+                        new ConsultationMessageResponse.Message(number(entry.get("messageId")), "USER",
+                                request.text(), OffsetDateTime.parse((String) entry.get("createdAt"))));
+            }
+        }
+
         long lastMessageId = history.stream()
                 .mapToLong(entry -> ((Number) entry.get("messageId")).longValue())
                 .max()
@@ -316,7 +342,7 @@ public class ConsultationService {
         long jobId = messageId;
         OffsetDateTime createdAt = OffsetDateTime.now(DB_ZONE);
 
-        history.add(Map.of(
+        var question = new java.util.LinkedHashMap<String, Object>(Map.of(
                 "messageId", messageId,
                 "jobId", jobId,
                 "role", "USER",
@@ -325,6 +351,11 @@ public class ConsultationService {
                 "clientMessageId", request.clientMessageId(),
                 "createdAt", createdAt.toString()
         ));
+        if (photo) {
+            question.put("fileId", request.fileId());
+            question.put("attachments", List.of(Map.of("fileName", "상담 사진")));
+        }
+        history.add(question);
 
         saveHistory(conversationId, history);
 
@@ -335,10 +366,14 @@ public class ConsultationService {
         // 현재 트랜잭션에 질문 접수 이벤트를 등록한다.
         // 실제 SSE 전송은 이 메서드의 DB 변경이 커밋된 뒤 시작한다.
         eventPublisher.publishEvent(
-                new ConsultationReplyWorker.MessageAccepted(conversationId, jobId, request.text())
+                new ConsultationReplyWorker.MessageAccepted(conversationId, jobId, request.text(), userId, request.fileId())
         );
 
         return new ConsultationMessageResponse(jobId, message);
+    }
+
+    private static Long number(Object value) {
+        return value instanceof Number n ? n.longValue() : null;
     }
 
     // 같은 상담방의 같은 질문은 한 워커만 처리를 시작할 수 있다.

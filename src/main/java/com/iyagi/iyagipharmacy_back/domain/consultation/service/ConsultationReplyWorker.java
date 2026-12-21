@@ -2,6 +2,8 @@ package com.iyagi.iyagipharmacy_back.domain.consultation.service;
 
 import com.iyagi.iyagipharmacy_back.domain.consultation.controller.ConsultationEventsStreams;
 
+import com.iyagi.iyagipharmacy_back.domain.consultation.dto.ConsultationCard;
+import java.util.List;
 import java.util.Map;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -23,21 +25,24 @@ public class ConsultationReplyWorker {
     private final TaskExecutor executor;
     private final ConsultationService consultationService;
     private final SymptomConsultation symptoms;
+    private final PhotoIdentification photos;
 
     public ConsultationReplyWorker(
             ConsultationEventsStreams streams,
             @Qualifier("applicationTaskExecutor") TaskExecutor executor,
             ConsultationService consultationService,
-            SymptomConsultation symptoms
+            SymptomConsultation symptoms,
+            PhotoIdentification photos
     ) {
         this.streams = streams;
         this.executor = executor;
         this.symptoms = symptoms;
+        this.photos = photos;
         this.consultationService = consultationService;
     }
 
     // 어느 상담방에, 어느 질문의 답변을 보내야 하는지 전달한다.
-    public record MessageAccepted(long conversationId, long jobId, String question) {
+    public record MessageAccepted(long conversationId, long jobId, String question, long userId, Long fileId) {
     }
 
     @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
@@ -64,14 +69,22 @@ public class ConsultationReplyWorker {
             }
 
             claimed = true;
-            var reply = symptoms.answer(event.question(), consultationService.historyBefore(roomId, jobId));
+            var reply = event.fileId() == null
+                    ? symptoms.answer(event.question(), consultationService.historyBefore(roomId, jobId))
+                    : identify(event);
+            // 사진 후보는 화면에서 즉시 선택할 수 있으므로 결과 전송 전에 저장을 확정한다.
+            boolean photo = event.fileId() != null;
+            saved = photo && consultationService.saveFinalReply(roomId, jobId, String.join("", reply.chunks()), reply.cards());
+            if (photo && !saved) return;
             for (String chunk : reply.chunks()) {
                 streams.send(roomId, "delta", Map.of("jobId", jobId, "text", chunk));
             }
             streams.send(roomId, "result", Map.of("jobId", jobId, "cards", reply.cards()));
 
             // 이미 일부 텍스트를 전송했더라도 최종 답변 저장까지 성공해야 완료로 처리한다.
-            saved = consultationService.saveFinalReply(roomId, jobId, String.join("", reply.chunks()), reply.cards());
+            if (!photo) {
+                saved = consultationService.saveFinalReply(roomId, jobId, String.join("", reply.chunks()), reply.cards());
+            }
         } catch (RuntimeException e) {
             reportFailure(event, claimed, e);
             return;
@@ -82,6 +95,18 @@ public class ConsultationReplyWorker {
         if (saved) {
             streams.send(roomId, "done", Map.of("jobId", jobId));
         }
+    }
+
+    private SymptomConsultation.Reply identify(MessageAccepted event) {
+        var result = photos.identify(event.userId(), event.fileId());
+        var cards = result.cards().stream().map(candidate -> {
+            var source = candidate.sources().getFirst();
+            var description = candidate.matchedClues().stream().map(ConsultationCard.Clue::value)
+                    .collect(java.util.stream.Collectors.joining(" · "));
+            return new ConsultationCard(candidate.productId(), candidate.name(), description, source.name(), source.url(),
+                    null, null, null, candidate.name(), candidate.type(), candidate.matchedClues(), candidate.sources());
+        }).toList();
+        return new SymptomConsultation.Reply(List.of(result.message()), cards);
     }
 
     private void reportFailure(MessageAccepted event, boolean claimed, RuntimeException failure) {
