@@ -51,7 +51,7 @@ public class PickupStaffReservationService {
                 detail.pharmacy(), detail.pickupAt(), detail.prescription(), detail.requestMemo(),
                 detail.payment(), detail.confirmedAt(), detail.completedAt(), detail.createdAt(),
                 detail.statusReason(), detail.closedAt(), detail.paymentStatus(), detail.refundStatus(),
-                detail.refundAmount(), detail.refundedAt(), detail.cancelledBy());
+                detail.refundAmount(), detail.refundedAt(), detail.cancelledBy(), detail.additionalPaymentAmount());
     }
 
     public PrescriptionDownload prescription(User staff, long reservationId) {
@@ -199,7 +199,7 @@ public class PickupStaffReservationService {
             String requestMemo, PickupReservationService.PaymentInfo payment,
             OffsetDateTime confirmedAt, OffsetDateTime completedAt, OffsetDateTime createdAt,
             String statusReason, OffsetDateTime closedAt, String paymentStatus, String refundStatus,
-            Integer refundAmount, OffsetDateTime refundedAt, String cancelledBy) { }
+            Integer refundAmount, OffsetDateTime refundedAt, String cancelledBy, Integer additionalPaymentAmount) { }
     public record PrescriptionDownload(Resource resource, String fileName, String mediaType) { }
     public record Confirmed(long reservationId, String status, OffsetDateTime confirmedAt, long chatRoomId) { }
     public record Completed(long reservationId, String status, int additionalPaymentAmount,

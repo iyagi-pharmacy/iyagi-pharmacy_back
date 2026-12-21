@@ -2,6 +2,7 @@ package com.iyagi.iyagipharmacy_back.domain.reservation;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.hamcrest.Matchers.nullValue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verify;
@@ -266,7 +267,7 @@ class PickupReservationServiceTests {
     }
 
     @ParameterizedTest
-    @ValueSource(ints = {0, 8000})
+    @ValueSource(ints = {0, 2000, 8000})
     void staffConfirmsOnceAndCompletesWithOnSiteAmount(int onSiteAmount) throws Exception {
         long id = paidReservation();
         User staff = assignedStaff();
@@ -280,6 +281,10 @@ class PickupReservationServiceTests {
                 Integer.class, id)).isEqualTo(1);
         var consumerAuth = authentication(new UsernamePasswordAuthenticationToken(user, null,
                 List.of(new SimpleGrantedAuthority("ROLE_CONSUMER"))));
+        var staffAuth = authentication(new UsernamePasswordAuthenticationToken(staff, null,
+                List.of(new SimpleGrantedAuthority("ROLE_PHARMACY_STAFF"))));
+        mvc.perform(get("/api/staff/pickup-reservations/{id}", id).with(staffAuth))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.additionalPaymentAmount").value(nullValue()));
         mvc.perform(get("/api/pickup-reservations/{id}", id).with(consumerAuth))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.additionalPaymentAmount").doesNotExist());
         assertThat(service.consumerPage(user, "CONFIRMED", 0, 20).content().getFirst().additionalPaymentAmount())
@@ -295,6 +300,11 @@ class PickupReservationServiceTests {
         mvc.perform(get("/api/pickup-reservations").param("status", "COMPLETED").with(consumerAuth))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.content[0].additionalPaymentAmount").value(onSiteAmount));
+        mvc.perform(get("/api/staff/pickup-reservations/{id}", id).with(staffAuth))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.additionalPaymentAmount").value(onSiteAmount));
+        jdbc.update("UPDATE pickup_reservations SET additional_payment_amount = NULL WHERE id = ?", id);
+        mvc.perform(get("/api/staff/pickup-reservations/{id}", id).with(staffAuth))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.additionalPaymentAmount").value(nullValue()));
         assertThat(service.active(user)).isNull();
     }
 
