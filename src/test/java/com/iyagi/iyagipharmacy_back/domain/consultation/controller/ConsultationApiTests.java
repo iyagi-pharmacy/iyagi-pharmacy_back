@@ -562,6 +562,32 @@ class ConsultationApiTests {
         });
     }
 
+    @Test
+    void reconnectsAfterFailureAndRestoresTerminalState() throws Exception {
+        Cookie owner = consumerSession("reply-failure");
+        long id = createConversation(owner);
+        String url = "/api/v1/ai/conversations/" + id;
+        when(symptoms.answer("질문", List.of())).thenThrow(new IllegalStateException("모델 호출 실패"));
+        mvc.perform(post(url + "/messages").cookie(owner).with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"mode":"SYMPTOM","text":"질문","clientMessageId":"fail-1"}
+                                """))
+                .andExpect(status().isAccepted());
+
+        // Last-Event-ID가 있는 재연결도 스트림을 열고, 종료 상태는 기존 상세 API에서 복원한다.
+        mvc.perform(get(url + "/events").cookie(owner).header("Last-Event-ID", "previous-event")
+                        .accept(MediaType.TEXT_EVENT_STREAM))
+                .andExpect(status().isOk()).andExpect(request().asyncStarted());
+        await().atMost(Duration.ofSeconds(5)).untilAsserted(() ->
+                mvc.perform(get(url).cookie(owner)).andExpect(status().isOk())
+                        .andExpect(jsonPath("$.messages.length()").value(1))
+                        .andExpect(jsonPath("$.messages[0].jobId").value(1))
+                        .andExpect(jsonPath("$.messages[0].replyErrorCode").value("AI_JOB_FAILED")));
+        assertThat(consultationService.tryStartReply(id, 1)).isFalse();
+        assertThat(consultationService.saveFinalReply(id, 1, "중복 완료", List.of())).isFalse();
+    }
+
     // 같은 작업의 최종 답변을 두 번 저장해도 첫 답변 한 건만 이력에 남는지 확인한다.
     @Test
     @Transactional

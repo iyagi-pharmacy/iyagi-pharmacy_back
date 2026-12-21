@@ -16,6 +16,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.support.GeneratedKeyHolder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.jdbc.core.RowMapper;
 import com.iyagi.iyagipharmacy_back.global.exception.BusinessException;
 import com.iyagi.iyagipharmacy_back.global.exception.ErrorCode;
@@ -167,7 +168,7 @@ public class ConsultationService {
 
                 messages.add(new ConversationDetailResponse.Message(
                         entry.messageId(), entry.jobId(), entry.role(), entry.text(),
-                        entry.createdAt(), displayAttachments
+                        entry.createdAt(), displayAttachments, entry.replyErrorCode()
                 ));
 
                 // 카드가 있는 메시지는 상세 응답의 results에도 담고, 원래 메시지 ID를 보존한다.
@@ -202,7 +203,8 @@ public class ConsultationService {
             String text,
             OffsetDateTime createdAt,
             List<StoredAttachment> attachments,
-            List<ConsultationCard> results
+            List<ConsultationCard> results,
+            String replyErrorCode
     ) {
     }
 
@@ -342,6 +344,17 @@ public class ConsultationService {
     // 같은 상담방의 같은 질문은 한 워커만 처리를 시작할 수 있다.
     @Transactional
     public boolean tryStartReply(long conversationId, long jobId) {
+        var history = lockHistory(conversationId);
+        var question = unfinishedQuestion(history, jobId);
+        if (question == null || Boolean.TRUE.equals(question.get("replyStarted"))) {
+            return false;
+        }
+        question.put("replyStarted", true);
+        saveHistory(conversationId, history);
+        return true;
+    }
+
+    private List<Map<String, Object>> lockHistory(long conversationId) {
         String historyJson = jdbc.queryForObject("""
             SELECT messages
             FROM ai_conversations
@@ -349,11 +362,14 @@ public class ConsultationService {
             FOR UPDATE
             """, String.class, conversationId);
 
-        List<Map<String, Object>> history = objectMapper.readValue(
+        return objectMapper.readValue(
                 historyJson,
                 new TypeReference<List<Map<String, Object>>>() {}
         );
+    }
 
+    // 행 잠금 아래에서 같은 작업의 완료와 실패가 서로 덮어쓰지 않도록 검사한다.
+    private Map<String, Object> unfinishedQuestion(List<Map<String, Object>> history, long jobId) {
         Map<String, Object> question = null;
 
         for (Map<String, Object> entry : history) {
@@ -363,50 +379,34 @@ public class ConsultationService {
             }
 
             // 이전 버전에서 이미 답변을 저장한 질문도 다시 실행하지 않는다.
-            if ("ASSISTANT".equals(entry.get("role"))) {
-                return false;
+            if ("ASSISTANT".equals(entry.get("role")) || entry.get("replyErrorCode") != null) {
+                return null;
             }
-
             if ("USER".equals(entry.get("role"))) {
                 question = entry;
             }
         }
+        return question;
+    }
 
-        if (question == null || Boolean.TRUE.equals(question.get("replyStarted"))) {
+    // 실행기 거절은 질문 접수의 AFTER_COMMIT 콜백에서도 발생할 수 있어 별도로 커밋한다.
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public boolean markReplyFailed(long roomId, long jobId, boolean claimed) {
+        var history = lockHistory(roomId);
+        var question = unfinishedQuestion(history, jobId);
+        if (question == null || (!claimed && Boolean.TRUE.equals(question.get("replyStarted")))) {
             return false;
         }
-
-        // 행 잠금을 잡은 상태에서 표시를 저장한다.
-        // 동시에 다른 워커가 들어오더라도 이 트랜잭션이 끝난 뒤 true를 읽게 된다.
-        question.put("replyStarted", true);
-        saveHistory(conversationId, history);
+        question.put("replyErrorCode", ConsultationReplyWorker.FAILURE_CODE);
+        saveHistory(roomId, history);
         return true;
     }
 
     // 해당 질문의 최종 답변을 처음 저장했으면 true, 이미 저장돼 있으면 false를 반환한다.
     @Transactional
     public boolean saveFinalReply(long conversationId, long jobId, String text, List<ConsultationCard> cards) {
-        String historyJson = jdbc.queryForObject("""
-            SELECT messages
-            FROM ai_conversations
-            WHERE id = ?
-            FOR UPDATE
-            """, String.class, conversationId);
-
-        List<Map<String, Object>> history = objectMapper.readValue(
-                historyJson,
-                new TypeReference<List<Map<String, Object>>>() {}
-        );
-
-        // USER 메시지에도 같은 jobId가 있으므로 ASSISTANT 역할까지 함께 비교한다.
-        // 기존 이력 중 jobId가 없는 메시지도 읽을 수 있게 Number 여부를 먼저 확인한다.
-        boolean alreadySaved = history.stream().anyMatch(entry ->
-                "ASSISTANT".equals(entry.get("role"))
-                        && entry.get("jobId") instanceof Number storedJobId
-                        && storedJobId.longValue() == jobId
-        );
-
-        if (alreadySaved) {
+        var history = lockHistory(conversationId);
+        if (unfinishedQuestion(history, jobId) == null) {
             return false;
         }
 

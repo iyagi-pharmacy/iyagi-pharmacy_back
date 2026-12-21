@@ -3,6 +3,9 @@ package com.iyagi.iyagipharmacy_back.domain.consultation.service;
 import com.iyagi.iyagipharmacy_back.domain.consultation.controller.ConsultationEventsStreams;
 
 import java.util.Map;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.core.task.TaskRejectedException;
 
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.core.task.TaskExecutor;
@@ -12,6 +15,9 @@ import org.springframework.transaction.event.TransactionalEventListener;
 
 @Component
 public class ConsultationReplyWorker {
+
+    static final String FAILURE_CODE = "AI_JOB_FAILED";
+    private static final Logger log = LoggerFactory.getLogger(ConsultationReplyWorker.class);
 
     private final ConsultationEventsStreams streams;
     private final TaskExecutor executor;
@@ -38,13 +44,18 @@ public class ConsultationReplyWorker {
     public void onMessageAccepted(MessageAccepted event) {
         // 저장이 커밋된 뒤 별도 스레드에 답변 생성을 맡긴다.
         // 저장이 롤백되면 이 리스너는 실행되지 않는다.
-        executor.execute(() -> sendReply(event));
+        try {
+            executor.execute(() -> sendReply(event));
+        } catch (TaskRejectedException rejected) {
+            reportFailure(event, false, rejected);
+        }
     }
 
     private void sendReply(MessageAccepted event) {
         long roomId = event.conversationId();
         long jobId = event.jobId();
         boolean saved;
+        boolean claimed = false;
 
         try {
             // 이미 처리한 질문이면 delta, result, done, error 모두 다시 보내지 않는다.
@@ -52,6 +63,7 @@ public class ConsultationReplyWorker {
                 return;
             }
 
+            claimed = true;
             var reply = symptoms.answer(event.question(), consultationService.historyBefore(roomId, jobId));
             for (String chunk : reply.chunks()) {
                 streams.send(roomId, "delta", Map.of("jobId", jobId, "text", chunk));
@@ -61,12 +73,7 @@ public class ConsultationReplyWorker {
             // 이미 일부 텍스트를 전송했더라도 최종 답변 저장까지 성공해야 완료로 처리한다.
             saved = consultationService.saveFinalReply(roomId, jobId, String.join("", reply.chunks()), reply.cards());
         } catch (RuntimeException e) {
-            // 클라이언트에는 해당 질문의 ID와 공통 오류 메시지를 보낸다.
-            streams.send(roomId, "error", Map.of(
-                    "jobId", jobId,
-                    "code", "AI_JOB_FAILED",
-                    "message", "요청을 처리하지 못했습니다."
-            ));
+            reportFailure(event, claimed, e);
             return;
         }
 
@@ -75,5 +82,22 @@ public class ConsultationReplyWorker {
         if (saved) {
             streams.send(roomId, "done", Map.of("jobId", jobId));
         }
+    }
+
+    private void reportFailure(MessageAccepted event, boolean claimed, RuntimeException failure) {
+        // 질문 원문이나 외부 서비스 응답 대신 작업 식별자와 예외 종류만 기록한다.
+        log.warn("상담 작업 실패 roomId={} jobId={} exception={}", event.conversationId(),
+                event.jobId(), failure.getClass().getSimpleName());
+        try {
+            if (!consultationService.markReplyFailed(event.conversationId(), event.jobId(), claimed)) {
+                return;
+            }
+        } catch (RuntimeException persistenceFailure) {
+            // DB 장애 중에도 이미 연결된 사용자는 실패를 전달받아야 한다.
+            log.warn("상담 실패 상태 저장 불가 roomId={} jobId={} exception={}", event.conversationId(),
+                    event.jobId(), persistenceFailure.getClass().getSimpleName());
+        }
+        streams.send(event.conversationId(), "error", Map.of(
+                "jobId", event.jobId(), "code", FAILURE_CODE, "message", "요청을 처리하지 못했습니다."));
     }
 }

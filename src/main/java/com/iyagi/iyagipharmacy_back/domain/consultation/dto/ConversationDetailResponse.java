@@ -16,7 +16,8 @@ public record ConversationDetailResponse(
             String role,
             String text,
             OffsetDateTime createdAt,
-            List<Attachment> attachments
+            List<Attachment> attachments,
+            String replyErrorCode
     ) {}
 
     // 이전 상담에서는 첨부 파일명만 표시한다.
