@@ -7,6 +7,7 @@ import com.iyagi.iyagipharmacy_back.domain.consultation.dto.ConversationDetailRe
 import com.iyagi.iyagipharmacy_back.domain.consultation.dto.ConversationListResponse;
 
 import com.iyagi.iyagipharmacy_back.domain.consultation.dto.ConsultationMode;
+import static com.iyagi.iyagipharmacy_back.domain.consultation.service.PhotoSelection.number;
 import java.sql.PreparedStatement;
 import java.sql.Statement;
 import java.util.Objects;
@@ -40,17 +41,20 @@ public class ConsultationService {
     private final ObjectMapper objectMapper;
     private final ApplicationEventPublisher eventPublisher;
     private final PhotoFiles photos;
+    private final PhotoSelection selection;
 
     public ConsultationService(
             JdbcTemplate jdbc,
             ObjectMapper objectMapper,
             ApplicationEventPublisher eventPublisher,
-            PhotoFiles photos
+            PhotoFiles photos,
+            PhotoSelection selection
     ) {
         this.jdbc = jdbc;
         this.objectMapper = objectMapper;
         this.eventPublisher = eventPublisher;
         this.photos = photos;
+        this.selection = selection;
     }
 
     // 상담 생성
@@ -172,7 +176,7 @@ public class ConsultationService {
 
                 messages.add(new ConversationDetailResponse.Message(
                         entry.messageId(), entry.jobId(), entry.role(), entry.text(),
-                        entry.createdAt(), displayAttachments, entry.replyErrorCode()
+                        entry.createdAt(), displayAttachments, entry.replyErrorCode(), entry.selectedProductId()
                 ));
 
                 // 카드가 있는 메시지는 상세 응답의 results에도 담고, 원래 메시지 ID를 보존한다.
@@ -209,7 +213,9 @@ public class ConsultationService {
             OffsetDateTime createdAt,
             List<StoredAttachment> attachments,
             List<ConsultationCard> results,
-            String replyErrorCode
+            String replyErrorCode,
+            Long selectedProductId,
+            String mode
     ) {
     }
 
@@ -231,6 +237,8 @@ public class ConsultationService {
             if (entry.messageId() >= questionId) {
                 break;
             }
+            // 증상 상담의 후보 참조가 사진 품목 선택 검증을 우회하지 않도록 문맥을 분리한다.
+            if ("PHOTO".equals(entry.mode())) continue;
             var candidates = entry.results() == null || !"ASSISTANT".equals(entry.role())
                     ? List.<ConversationTurn.Candidate>of()
                     : entry.results().stream().map(c -> new ConversationTurn.Candidate(c.productId(), c.title())).toList();
@@ -296,11 +304,12 @@ public class ConsultationService {
         requireOwner(userId, conversationId);
 
         boolean photo = request.mode() == ConsultationMode.PHOTO;
-        if (photo != (request.fileId() != null)) {
+        if ((!photo && (request.fileId() != null || request.selectedProductId() != null))
+                || (request.fileId() != null && request.selectedProductId() != null)) {
             throw new BusinessException(ErrorCode.INVALID_INPUT);
         }
         // 먼저 사진을 검사해 상담 행을 잠근 동안 디스크 읽기와 디코딩을 하지 않는다.
-        if (photo) photos.verified(userId, request.fileId());
+        if (request.fileId() != null) photos.verified(userId, request.fileId());
 
         String historyJson = jdbc.queryForObject("""
                 SELECT messages
@@ -322,7 +331,8 @@ public class ConsultationService {
             for (var entry : history) {
                 if (!"USER".equals(entry.get("role")) || !request.clientMessageId().equals(entry.get("clientMessageId"))) continue;
                 if (!request.mode().name().equals(entry.get("mode")) || !request.text().equals(entry.get("text"))
-                        || !request.fileId().equals(number(entry.get("fileId")))) {
+                        || !Objects.equals(request.fileId(), number(entry.get("fileId")))
+                        || !Objects.equals(request.selectedProductId(), number(entry.get("requestedProductId")))) {
                     throw new BusinessException(ErrorCode.INVALID_INPUT);
                 }
                 return new ConsultationMessageResponse(number(entry.get("jobId")),
@@ -330,6 +340,9 @@ public class ConsultationService {
                                 request.text(), OffsetDateTime.parse((String) entry.get("createdAt"))));
             }
         }
+
+        var selected = photo && request.fileId() == null
+                ? selection.resolve(history, request.selectedProductId()) : null;
 
         long lastMessageId = history.stream()
                 .mapToLong(entry -> ((Number) entry.get("messageId")).longValue())
@@ -351,10 +364,13 @@ public class ConsultationService {
                 "clientMessageId", request.clientMessageId(),
                 "createdAt", createdAt.toString()
         ));
-        if (photo) {
+        if (request.fileId() != null) {
             question.put("fileId", request.fileId());
             question.put("attachments", List.of(Map.of("fileName", "상담 사진")));
         }
+        // 명시적으로 요청한 값과 이전 질문에서 이어받은 값을 구분해 재전송 시에도 같은 응답을 준다.
+        if (selected != null) question.put("selectedProductId", selected.productId());
+        if (request.selectedProductId() != null) question.put("requestedProductId", request.selectedProductId());
         history.add(question);
 
         saveHistory(conversationId, history);
@@ -366,14 +382,10 @@ public class ConsultationService {
         // 현재 트랜잭션에 질문 접수 이벤트를 등록한다.
         // 실제 SSE 전송은 이 메서드의 DB 변경이 커밋된 뒤 시작한다.
         eventPublisher.publishEvent(
-                new ConsultationReplyWorker.MessageAccepted(conversationId, jobId, request.text(), userId, request.fileId())
+                new ConsultationReplyWorker.MessageAccepted(conversationId, jobId, request.text(), userId, request.fileId(), selected)
         );
 
         return new ConsultationMessageResponse(jobId, message);
-    }
-
-    private static Long number(Object value) {
-        return value instanceof Number n ? n.longValue() : null;
     }
 
     // 같은 상담방의 같은 질문은 한 워커만 처리를 시작할 수 있다.
@@ -441,7 +453,8 @@ public class ConsultationService {
     @Transactional
     public boolean saveFinalReply(long conversationId, long jobId, String text, List<ConsultationCard> cards) {
         var history = lockHistory(conversationId);
-        if (unfinishedQuestion(history, jobId) == null) {
+        var question = unfinishedQuestion(history, jobId);
+        if (question == null) {
             return false;
         }
 
@@ -455,6 +468,7 @@ public class ConsultationService {
                 "messageId", nextMessageId,
                 "jobId", jobId,
                 "role", "ASSISTANT",
+                "mode", Objects.toString(question.get("mode"), "SYMPTOM"),
                 "text", text,
                 "createdAt", OffsetDateTime.now(DB_ZONE).toString(),
                 "results", cards

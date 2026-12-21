@@ -29,7 +29,7 @@ class ConsultationReplyWorkerTests {
 
         // 테스트에서는 작업을 즉시 실행해 스레드 대기 없이 전송 횟수를 확인한다.
         var worker = new ConsultationReplyWorker(streams, Runnable::run, service, symptoms, mock(PhotoIdentification.class));
-        var event = new ConsultationReplyWorker.MessageAccepted(7L, 3L, "질문", 1L, null);
+        var event = new ConsultationReplyWorker.MessageAccepted(7L, 3L, "질문", 1L, null, null);
         var doneData = Map.of("jobId", 3L);
 
         // 같은 방·같은 질문에 대해 첫 저장은 성공하고 재시도는 중복으로 처리한다.
@@ -57,7 +57,7 @@ class ConsultationReplyWorkerTests {
         var service = mock(ConsultationService.class);
         when(service.markReplyFailed(eq(7L), eq(3L), anyBoolean())).thenReturn(true);
         var worker = new ConsultationReplyWorker(streams, Runnable::run, service, symptoms, mock(PhotoIdentification.class));
-        var event = new ConsultationReplyWorker.MessageAccepted(7L, 3L, "질문", 1L, null);
+        var event = new ConsultationReplyWorker.MessageAccepted(7L, 3L, "질문", 1L, null, null);
 
         // DB를 실제로 중단하지 않고, 최종 답변을 저장하는 시점에만 실패를 재현한다.
         when(service.saveFinalReply(eq(7L), eq(3L), anyString(), anyList()))
@@ -85,7 +85,7 @@ class ConsultationReplyWorkerTests {
         var service = mock(ConsultationService.class);
         when(service.markReplyFailed(eq(7L), eq(3L), anyBoolean())).thenReturn(true);
         var worker = new ConsultationReplyWorker(streams, Runnable::run, service, symptoms, mock(PhotoIdentification.class));
-        var event = new ConsultationReplyWorker.MessageAccepted(7L, 3L, "질문", 1L, null);
+        var event = new ConsultationReplyWorker.MessageAccepted(7L, 3L, "질문", 1L, null, null);
 
         // 첫 저장은 실패한다. 워커가 다시 저장을 시도한다면 이번에는 성공하도록 설정한다.
         when(service.saveFinalReply(eq(7L), eq(3L), anyString(), anyList()))
@@ -116,7 +116,7 @@ class ConsultationReplyWorkerTests {
             throw new org.springframework.core.task.TaskRejectedException("작업 대기열 포화");
         }, service, symptoms, mock(PhotoIdentification.class));
 
-        worker.onMessageAccepted(new ConsultationReplyWorker.MessageAccepted(7L, 3L, "질문", 1L, null));
+        worker.onMessageAccepted(new ConsultationReplyWorker.MessageAccepted(7L, 3L, "질문", 1L, null, null));
         var order = inOrder(service, streams);
         order.verify(service).markReplyFailed(7L, 3L, false);
         order.verify(streams).send(7L, "error", Map.of("jobId", 3L,
@@ -131,7 +131,7 @@ class ConsultationReplyWorkerTests {
         var service = mock(ConsultationService.class);
         when(service.markReplyFailed(eq(7L), eq(3L), anyBoolean())).thenReturn(true);
         var worker = new ConsultationReplyWorker(streams, Runnable::run, service, symptoms, mock(PhotoIdentification.class));
-        var event = new ConsultationReplyWorker.MessageAccepted(7L, 3L, "질문", 1L, null);
+        var event = new ConsultationReplyWorker.MessageAccepted(7L, 3L, "질문", 1L, null, null);
 
         when(service.tryStartReply(7L, 3L))
                 .thenThrow(new DataAccessResourceFailureException("작업 시작 확인 실패"));

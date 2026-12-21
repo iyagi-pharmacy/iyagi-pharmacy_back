@@ -42,7 +42,8 @@ public class ConsultationReplyWorker {
     }
 
     // 어느 상담방에, 어느 질문의 답변을 보내야 하는지 전달한다.
-    public record MessageAccepted(long conversationId, long jobId, String question, long userId, Long fileId) {
+    public record MessageAccepted(long conversationId, long jobId, String question, long userId, Long fileId,
+                                  PhotoSelection.Selected selected) {
     }
 
     @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
@@ -69,9 +70,7 @@ public class ConsultationReplyWorker {
             }
 
             claimed = true;
-            var reply = event.fileId() == null
-                    ? symptoms.answer(event.question(), consultationService.historyBefore(roomId, jobId))
-                    : identify(event);
+            var reply = answer(event);
             // 사진 후보는 화면에서 즉시 선택할 수 있으므로 결과 전송 전에 저장을 확정한다.
             boolean photo = event.fileId() != null;
             saved = photo && consultationService.saveFinalReply(roomId, jobId, String.join("", reply.chunks()), reply.cards());
@@ -97,7 +96,13 @@ public class ConsultationReplyWorker {
         }
     }
 
-    private SymptomConsultation.Reply identify(MessageAccepted event) {
+    private SymptomConsultation.Reply answer(MessageAccepted event) {
+        if (event.selected() != null) {
+            return symptoms.answerSelected(event.question(), event.selected());
+        }
+        if (event.fileId() == null) {
+            return symptoms.answer(event.question(), consultationService.historyBefore(event.conversationId(), event.jobId()));
+        }
         var result = photos.identify(event.userId(), event.fileId());
         var cards = result.cards().stream().map(candidate -> {
             var source = candidate.sources().getFirst();
