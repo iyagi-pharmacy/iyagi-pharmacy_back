@@ -19,7 +19,7 @@ class PickupRefundService {
                 AND a.order_id = p.transaction_key AND a.amount = p.amount
             JOIN pickup_reservations r ON r.id = p.reservation_id
             WHERE p.status = 'PAID' AND a.status = 'PAID' AND a.provider = 'KAKAO_PAY'
-                AND r.status = 'REJECTED'
+                AND r.status IN ('REJECTED', 'CANCELLED')
             """;
     private final JdbcTemplate jdbc;
     private final PickupPaymentGateway gateway;

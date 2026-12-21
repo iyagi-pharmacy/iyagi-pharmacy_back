@@ -18,6 +18,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.support.GeneratedKeyHolder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.multipart.MultipartFile;
@@ -31,12 +32,17 @@ public class PickupReservationService {
     private final FileStorageService storage;
     private final PickupPaymentGateway gateway;
     private final String frontendUrl;
+    private final TransactionTemplate transactions;
+    private final PickupRefundService refunds;
 
     public PickupReservationService(JdbcTemplate jdbc, FileStorageService storage, PickupPaymentGateway gateway,
+            TransactionTemplate transactions, PickupRefundService refunds,
             @Value("${app.payment.frontend-url:http://localhost:5173}") String frontendUrl) {
         this.jdbc = jdbc;
         this.storage = storage;
         this.gateway = gateway;
+        this.transactions = transactions;
+        this.refunds = refunds;
         this.frontendUrl = frontendUrl.replaceAll("/$", "");
     }
 
@@ -191,6 +197,71 @@ public class PickupReservationService {
         return new Preparation(id, old.provider(), DEPOSIT, ready.redirectUrl());
     }
 
+    static boolean isClosed(String status) {
+        return "REJECTED".equals(status) || "CANCELLED".equals(status);
+    }
+
+    private static String cancelledBy(String status, Timestamp confirmedAt) {
+        if (!"CANCELLED".equals(status)) return null;
+        return confirmedAt == null ? "CONSUMER" : "PHARMACY_STAFF";
+    }
+
+    public record Cancelled(long reservationId, String status, String statusReason, String cancelledBy,
+            OffsetDateTime closedAt, String paymentStatus, String refundStatus, Integer refundAmount,
+            OffsetDateTime refundedAt) { }
+
+    public Cancelled cancel(User user, long reservationId, String reason) {
+        return cancel(user, reservationId, reason, false);
+    }
+
+    Cancelled cancelAsStaff(User staff, long reservationId, String reason) {
+        return cancel(staff, reservationId, reason, true);
+    }
+
+    private record CancellationState(long consumerId, Long staffId, String status, String reason,
+            String cancelledBy) { }
+
+    private Cancelled cancel(User user, long reservationId, String reason, boolean asStaff) {
+        String normalized = validateReason(reason);
+        var payment = transactions.execute(tx -> {
+            var rows = jdbc.query("""
+                    SELECT r.consumer_id, p.staff_user_id, r.status, r.status_reason, r.confirmed_at
+                    FROM pickup_reservations r JOIN pharmacies p ON p.id = r.pharmacy_id
+                    WHERE r.id = ? FOR UPDATE
+                    """, (rs, row) -> new CancellationState(rs.getLong("consumer_id"),
+                    rs.getObject("staff_user_id", Long.class), rs.getString("status"), rs.getString("status_reason"),
+                    cancelledBy(rs.getString("status"), rs.getTimestamp("confirmed_at"))), reservationId);
+            if (rows.isEmpty()) throw new BusinessException(ErrorCode.RESERVATION_NOT_FOUND);
+            var state = rows.getFirst();
+            boolean allowed = asStaff
+                    ? user.getRole() == User.Role.PHARMACY_STAFF && user.getId().equals(state.staffId())
+                    : (user.getRole() == User.Role.CONSUMER || user.getRole() == User.Role.PHARMACY_STAFF)
+                        && user.getId() == state.consumerId();
+            if (!allowed) throw new BusinessException(ErrorCode.RESERVATION_ACCESS_DENIED);
+
+            String actor = asStaff ? "PHARMACY_STAFF" : "CONSUMER";
+            if (actor.equals(state.cancelledBy()) && normalized.equals(state.reason())) return null;
+            String expected = asStaff ? "CONFIRMED" : "PENDING_CONFIRMATION";
+            if (!expected.equals(state.status()))
+                throw new BusinessException(ErrorCode.INVALID_RESERVATION_STATUS);
+            jdbc.update("""
+                    UPDATE pickup_reservations SET status = 'CANCELLED', status_reason = ?,
+                        closed_at = CURRENT_TIMESTAMP(6) WHERE id = ?
+                    """, normalized, reservationId);
+            return refunds.prepare(reservationId);
+        });
+        if (payment != null) refunds.cancel(payment);
+        var result = detailView(user, reservationId);
+        return new Cancelled(reservationId, result.status(), result.statusReason(), result.cancelledBy(),
+                result.closedAt(), result.paymentStatus(), result.refundStatus(), result.refundAmount(), result.refundedAt());
+    }
+
+    static String validateReason(String reason) {
+        if (reason == null || reason.isBlank() || reason.codePointCount(0, reason.length()) > 500)
+            throw new BusinessException(ErrorCode.INVALID_INPUT);
+        return reason.strip();
+    }
+
     public List<Reservation> mine(User user) {
         if (user.getRole() == User.Role.CONSUMER) {
             return jdbc.query("""
@@ -222,7 +293,7 @@ public class PickupReservationService {
                 SELECT r.id, r.pharmacy_id, p.name AS pharmacy_name, r.pickup_at, r.status,
                        r.prescription_storage_key, r.prescription_original_name, r.request_memo, r.created_at,
                        pay.amount AS payment_amount, pay.status AS payment_status,
-                       r.status_reason, r.closed_at, pay.refund_status, pay.refund_amount, pay.refunded_at
+                       r.confirmed_at, r.status_reason, r.closed_at, pay.refund_status, pay.refund_amount, pay.refunded_at
                 FROM pickup_reservations r JOIN pharmacies p ON p.id = r.pharmacy_id
                 LEFT JOIN payments pay ON pay.id = (
                     SELECT latest.id FROM payments latest WHERE latest.reservation_id = r.id
@@ -250,7 +321,7 @@ public class PickupReservationService {
                        u.full_name AS consumer_name, r.pickup_at, r.status,
                        r.prescription_storage_key, r.prescription_original_name, r.request_memo, r.created_at,
                        pay.amount AS payment_amount, pay.status AS payment_status,
-                       r.status_reason, r.closed_at, pay.refund_status, pay.refund_amount, pay.refunded_at
+                       r.confirmed_at, r.status_reason, r.closed_at, pay.refund_status, pay.refund_amount, pay.refunded_at
                 FROM pickup_reservations r JOIN pharmacies p ON p.id = r.pharmacy_id
                 JOIN users u ON u.id = r.consumer_id
                 LEFT JOIN payments pay ON pay.id = (
@@ -293,13 +364,14 @@ public class PickupReservationService {
                 staff ? null : rs.getLong("pharmacy_id"), staff ? null : rs.getString("pharmacy_name"),
                 staff ? rs.getLong("consumer_id") : null, staff ? rs.getString("consumer_name") : null,
                 atSeoul(rs.getTimestamp("pickup_at")), rs.getString("status"),
-                staff && "REJECTED".equals(rs.getString("status")) ? null : prescriptionFileName(rs.getString("prescription_storage_key"),
+                staff && isClosed(rs.getString("status")) ? null : prescriptionFileName(rs.getString("prescription_storage_key"),
                         rs.getString("prescription_original_name")), rs.getString("request_memo"),
                 rs.getObject("payment_amount") == null ? null : rs.getInt("payment_amount"),
                 rs.getString("payment_status"),
                 atSeoul(rs.getTimestamp("created_at")), rs.getString("status_reason"),
                 atSeoul(rs.getTimestamp("closed_at")), PickupRefundService.publicStatus(rs.getString("refund_status")),
-                rs.getObject("refund_amount", Integer.class), atSeoul(rs.getTimestamp("refunded_at")));
+                rs.getObject("refund_amount", Integer.class), atSeoul(rs.getTimestamp("refunded_at")),
+                cancelledBy(rs.getString("status"), rs.getTimestamp("confirmed_at")));
     }
 
     private String reservationNumber(long id) { return "DL-%04d".formatted(id); }
@@ -351,7 +423,7 @@ public class PickupReservationService {
                         rs.getString("pharmacy_address"), rs.getString("pharmacy_phone")),
                 new ConsumerInfo(rs.getLong("consumer_id"), rs.getString("consumer_name")),
                 atSeoul(rs.getTimestamp("pickup_at")),
-                "REJECTED".equals(rs.getString("status")) && rs.getLong("consumer_id") != user.getId()
+                isClosed(rs.getString("status")) && rs.getLong("consumer_id") != user.getId()
                         ? null : new PrescriptionInfo(prescriptionFileName(rs.getString("prescription_storage_key"),
                         rs.getString("prescription_original_name"))),
                 rs.getString("request_memo"),
@@ -363,7 +435,7 @@ public class PickupReservationService {
                 atSeoul(rs.getTimestamp("created_at")), rs.getString("status_reason"),
                 atSeoul(rs.getTimestamp("closed_at")), PickupRefundService.publicStatus(rs.getString("refund_status")),
                 rs.getObject("refund_amount", Integer.class), atSeoul(rs.getTimestamp("refunded_at")),
-                rs.getString("payment_status")), reservationId);
+                rs.getString("payment_status"), cancelledBy(rs.getString("status"), rs.getTimestamp("confirmed_at"))), reservationId);
     }
 
     private OffsetDateTime atSeoul(Timestamp value) {
@@ -386,7 +458,7 @@ public class PickupReservationService {
 
     public Resource prescription(User user, long reservationId) {
         Reservation reservation = detail(user, reservationId);
-        if ("REJECTED".equals(reservation.status()) && reservation.consumerId() != user.getId())
+        if (isClosed(reservation.status()) && reservation.consumerId() != user.getId())
             throw new BusinessException(ErrorCode.RESERVATION_ACCESS_DENIED);
         String key = jdbc.queryForObject("SELECT prescription_storage_key FROM pickup_reservations WHERE id = ?",
                 String.class, reservationId);
@@ -418,7 +490,7 @@ public class PickupReservationService {
             PrescriptionInfo prescription, String requestMemo, PaymentInfo payment,
             OffsetDateTime confirmedAt, OffsetDateTime completedAt, OffsetDateTime createdAt,
             String statusReason, OffsetDateTime closedAt, String refundStatus, Integer refundAmount,
-            OffsetDateTime refundedAt, String paymentStatus) { }
+            OffsetDateTime refundedAt, String paymentStatus, String cancelledBy) { }
     public record PharmacyInfo(long pharmacyId, String name, String address, String phone) { }
     public record ConsumerInfo(long consumerId, String name) { }
     public record PrescriptionInfo(String fileName) { }
@@ -430,7 +502,7 @@ public class PickupReservationService {
             OffsetDateTime pickupAt, String status, String prescriptionFileName, String requestMemo,
             Integer paymentAmount, String paymentStatus, OffsetDateTime createdAt,
             String statusReason, OffsetDateTime closedAt, String refundStatus, Integer refundAmount,
-            OffsetDateTime refundedAt) { }
+            OffsetDateTime refundedAt, String cancelledBy) { }
     public record ActiveReservation(long reservationId, String reservationNumber, long pharmacyId,
             String pharmacyName, OffsetDateTime pickupAt, String status, String paymentStatus) { }
     private record Attempt(long consumerId, long pharmacyId, LocalDateTime pickupAt, String memo, String fileKey,

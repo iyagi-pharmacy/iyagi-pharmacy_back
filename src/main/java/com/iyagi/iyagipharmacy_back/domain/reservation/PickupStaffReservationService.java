@@ -47,11 +47,11 @@ public class PickupStaffReservationService {
                 detail.pharmacy(), detail.pickupAt(), detail.prescription(), detail.requestMemo(),
                 detail.payment(), detail.confirmedAt(), detail.completedAt(), detail.createdAt(),
                 detail.statusReason(), detail.closedAt(), detail.paymentStatus(), detail.refundStatus(),
-                detail.refundAmount(), detail.refundedAt());
+                detail.refundAmount(), detail.refundedAt(), detail.cancelledBy());
     }
 
     public PrescriptionDownload prescription(User staff, long reservationId) {
-        if ("REJECTED".equals(requireAssigned(staff, reservationId, false).status()))
+        if (PickupReservationService.isClosed(requireAssigned(staff, reservationId, false).status()))
             throw new BusinessException(ErrorCode.RESERVATION_ACCESS_DENIED);
         List<PrescriptionInfo> files = jdbc.query("""
                 SELECT prescription_storage_key, prescription_original_name
@@ -69,13 +69,15 @@ public class PickupStaffReservationService {
         return new PrescriptionDownload(storage.load(file.storageKey()), name, mediaType);
     }
 
+    public PickupReservationService.Cancelled cancel(User staff, long reservationId, String reason) {
+        return reservations.cancelAsStaff(staff, reservationId, reason);
+    }
+
     public record Rejected(long reservationId, String status, String statusReason, OffsetDateTime closedAt,
             String paymentStatus, String refundStatus, Integer refundAmount, OffsetDateTime refundedAt) { }
 
     public Rejected reject(User staff, long reservationId, String reason) {
-        if (reason == null || reason.isBlank() || reason.codePointCount(0, reason.length()) > 500)
-            throw new BusinessException(ErrorCode.INVALID_INPUT);
-        String normalized = reason.strip();
+        String normalized = PickupReservationService.validateReason(reason);
         var payment = transactions.execute(tx -> {
             var state = requireAssigned(staff, reservationId, true);
             if ("REJECTED".equals(state.status()) && normalized.equals(jdbc.queryForObject(
@@ -175,7 +177,7 @@ public class PickupStaffReservationService {
             String requestMemo, PickupReservationService.PaymentInfo payment,
             OffsetDateTime confirmedAt, OffsetDateTime completedAt, OffsetDateTime createdAt,
             String statusReason, OffsetDateTime closedAt, String paymentStatus, String refundStatus,
-            Integer refundAmount, OffsetDateTime refundedAt) { }
+            Integer refundAmount, OffsetDateTime refundedAt, String cancelledBy) { }
     public record PrescriptionDownload(Resource resource, String fileName, String mediaType) { }
     public record Confirmed(long reservationId, String status, OffsetDateTime confirmedAt, long chatRoomId) { }
     public record Completed(long reservationId, String status, int additionalPaymentAmount,

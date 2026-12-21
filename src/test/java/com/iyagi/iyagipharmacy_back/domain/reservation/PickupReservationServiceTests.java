@@ -29,6 +29,9 @@ import java.util.concurrent.TimeUnit;
 import org.springframework.test.context.transaction.TestTransaction;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import com.iyagi.iyagipharmacy_back.global.exception.ErrorCode;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
@@ -402,8 +405,9 @@ class PickupReservationServiceTests {
         assertThat(detail.paymentStatus()).isEqualTo("PAID");
     }
 
-    @Test
-    void confirmationAndDuplicateRejectionCannotInterfereWhileRefundIsInFlight() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void confirmationAndDuplicateRequestsCannotInterfereWhileRefundIsInFlight(boolean cancel) throws Exception {
         long id = paidReservation();
         User staff = assignedStaff();
         Long attempt = jdbc.queryForObject("SELECT id FROM pickup_payment_attempts WHERE reservation_id = ?",
@@ -421,23 +425,27 @@ class PickupReservationServiceTests {
         TestTransaction.flagForCommit();
         TestTransaction.end();
         try (var executor = Executors.newSingleThreadExecutor()) {
-            var rejecting = executor.submit(() -> staffService.reject(staff, id, "품절"));
+            var closing = executor.submit(() -> cancel ? service.cancel(user, id, "일정 변경").refundStatus()
+                    : staffService.reject(staff, id, "품절").refundStatus());
             try {
                 assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
                 assertThatThrownBy(() -> staffService.confirm(staff, id)).isInstanceOf(BusinessException.class);
-                assertThat(staffService.reject(staff, id, "품절").refundStatus()).isEqualTo("PENDING");
+                String duplicate = cancel ? service.cancel(user, id, "일정 변경").refundStatus()
+                        : staffService.reject(staff, id, "품절").refundStatus();
+                assertThat(duplicate).isEqualTo("PENDING");
             } finally {
                 release.countDown();
             }
-            assertThat(rejecting.get(5, TimeUnit.SECONDS).refundStatus()).isEqualTo("COMPLETED");
+            assertThat(closing.get(5, TimeUnit.SECONDS)).isEqualTo("COMPLETED");
             verify(gateway).cancelKakao(eq("tid-1"), any(), eq(5000));
             var replay = service.confirm(user, attempt, "token");
-            assertThat(replay.status()).isEqualTo("REJECTED");
+            assertThat(replay.status()).isEqualTo(cancel ? "CANCELLED" : "REJECTED");
             assertThat(replay.paymentStatus()).isEqualTo("REFUNDED");
             jdbc.update("UPDATE pickup_payment_attempts SET provider_transaction_id = NULL WHERE id = ?", attempt);
             jdbc.update("UPDATE payments SET status = 'PAID', refund_status = NULL WHERE reservation_id = ?", id);
             jdbc.update("UPDATE pickup_reservations SET status = 'PENDING_CONFIRMATION' WHERE id = ?", id);
-            assertThatThrownBy(() -> staffService.reject(staff, id, "품절")).isInstanceOf(BusinessException.class);
+            if (cancel) assertThatThrownBy(() -> service.cancel(user, id, "변경")).isInstanceOf(BusinessException.class);
+            else assertThatThrownBy(() -> staffService.reject(staff, id, "품절")).isInstanceOf(BusinessException.class);
             assertThat(service.detail(user, id).status()).isEqualTo("PENDING_CONFIRMATION");
         } finally {
             jdbc.update("DELETE FROM pickup_chat_rooms WHERE reservation_id = ?", id);
@@ -456,6 +464,87 @@ class PickupReservationServiceTests {
         when(gateway.cancelKakao(eq("tid-1"), any(), eq(5000))).thenReturn(RefundResult.DENIED);
         when(gateway.lookupKakao(eq("tid-1"), any(), eq(5000))).thenReturn(RefundResult.AVAILABLE);
         assertThat(staffService.reject(staff, id, "품절").refundStatus()).isEqualTo("FAILED");
+        verify(gateway).cancelKakao(eq("tid-1"), any(), eq(5000));
+    }
+
+    @Test
+    void consumerCancelsOnlyOwnPendingReservationAndRefundsOnce() throws Exception {
+        long id = paidReservation();
+        User staff = assignedStaff();
+        jdbc.update("UPDATE pickup_reservations SET pickup_at = ? WHERE id = ?", LocalDateTime.now().minusDays(1), id);
+        assertThatThrownBy(() -> service.cancel(staff, id, "변경")).isInstanceOf(BusinessException.class)
+                .extracting("errorCode").isEqualTo(ErrorCode.RESERVATION_ACCESS_DENIED);
+        assertThatThrownBy(() -> staffService.cancel(staff, id, "변경")).isInstanceOf(BusinessException.class)
+                .extracting("errorCode").isEqualTo(ErrorCode.INVALID_RESERVATION_STATUS);
+        var auth = authentication(new UsernamePasswordAuthenticationToken(user, null,
+                List.of(new SimpleGrantedAuthority("ROLE_CONSUMER"))));
+        String path = "/api/pickup-reservations/{id}/cancel";
+        for (String invalid : List.of("{}", "{\"statusReason\":\"  \"}",
+                "{\"statusReason\":\"" + "가".repeat(501) + "\"}")) {
+            mvc.perform(post(path, id).with(auth).with(csrf()).contentType("application/json").content(invalid))
+                    .andExpect(status().isBadRequest());
+        }
+        when(gateway.cancelKakao(eq("tid-1"), any(), eq(5000))).thenReturn(RefundResult.COMPLETED);
+        mvc.perform(post(path, id).with(auth).with(csrf()).contentType("application/json")
+                        .content("{\"statusReason\":\" 일정 변경 \"}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("CANCELLED"))
+                .andExpect(jsonPath("$.data.cancelledBy").value("CONSUMER"))
+                .andExpect(jsonPath("$.data.statusReason").value("일정 변경"))
+                .andExpect(jsonPath("$.data.closedAt").exists())
+                .andExpect(jsonPath("$.data.paymentStatus").value("REFUNDED"))
+                .andExpect(jsonPath("$.data.refundStatus").value("COMPLETED"))
+                .andExpect(jsonPath("$.data.refundAmount").value(5000))
+                .andExpect(jsonPath("$.data.refundedAt").exists());
+        mvc.perform(post(path, id).with(auth).with(csrf()).contentType("application/json")
+                        .content("{\"statusReason\":\"다른 사유\"}")).andExpect(status().isConflict());
+        assertThat(staffService.detail(staff, id).cancelledBy()).isEqualTo("CONSUMER");
+        assertThat(service.consumerPage(user, "CANCELLED", 0, 10).content().getFirst().cancelledBy())
+                .isEqualTo("CONSUMER");
+        assertThat(service.active(user)).isNull();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM pickup_chat_rooms WHERE reservation_id = ?",
+                Integer.class, id)).isZero();
+        verify(gateway).cancelKakao(eq("tid-1"), any(), eq(5000));
+    }
+
+    @Test
+    void assignedStaffCancelsConfirmedReservationAndPreservesChatAndConfirmation() throws Exception {
+        long id = paidReservation();
+        User staff = assignedStaff();
+        var room = staffService.confirm(staff, id);
+        var before = service.detailView(user, id);
+        assertThat(before.cancelledBy()).isNull();
+        assertThatThrownBy(() -> service.cancel(user, id, "변경")).isInstanceOf(BusinessException.class)
+                .extracting("errorCode").isEqualTo(ErrorCode.INVALID_RESERVATION_STATUS);
+        jdbc.update("UPDATE pharmacies SET staff_user_id = NULL WHERE id = ?", pharmacyId);
+        assertThatThrownBy(() -> staffService.cancel(staff, id, "품절")).isInstanceOf(BusinessException.class)
+                .extracting("errorCode").isEqualTo(ErrorCode.RESERVATION_ACCESS_DENIED);
+        jdbc.update("UPDATE pharmacies SET staff_user_id = ? WHERE id = ?", staff.getId(), pharmacyId);
+        when(gateway.cancelKakao(eq("tid-1"), any(), eq(5000))).thenReturn(RefundResult.UNKNOWN);
+        when(gateway.lookupKakao(eq("tid-1"), any(), eq(5000))).thenReturn(RefundResult.COMPLETED);
+        var auth = authentication(new UsernamePasswordAuthenticationToken(staff, null,
+                List.of(new SimpleGrantedAuthority("ROLE_PHARMACY_STAFF"))));
+        mvc.perform(post("/api/staff/pickup-reservations/{id}/cancel", id).with(auth).with(csrf())
+                        .contentType("application/json").content("{\"statusReason\":\"품절\"}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("CANCELLED"))
+                .andExpect(jsonPath("$.data.cancelledBy").value("PHARMACY_STAFF"))
+                .andExpect(jsonPath("$.data.refundStatus").value("PENDING"));
+        assertThatThrownBy(() -> service.cancel(user, id, "품절")).isInstanceOf(BusinessException.class);
+        assertThatThrownBy(() -> staffService.complete(staff, id, 0)).isInstanceOf(BusinessException.class);
+        assertThatThrownBy(() -> staffService.prescription(staff, id)).isInstanceOf(BusinessException.class);
+        assertThatThrownBy(() -> service.prescription(staff, id)).isInstanceOf(BusinessException.class);
+        service.prescription(user, id);
+        verify(storage).load("prescriptions/test.pdf");
+        assertThat(jdbc.queryForObject("SELECT id FROM pickup_chat_rooms WHERE reservation_id = ?",
+                Long.class, id)).isEqualTo(room.chatRoomId());
+        jdbc.update("UPDATE pickup_reservations SET closed_at = ? WHERE id = ?", LocalDateTime.now().minusHours(1), id);
+        refunds.recover();
+        var after = service.detailView(user, id);
+        assertThat(after.confirmedAt()).isEqualTo(before.confirmedAt());
+        assertThat(after.cancelledBy()).isEqualTo("PHARMACY_STAFF");
+        assertThat(after.refundAmount()).isEqualTo(5000);
+        assertThat(staffService.list(staff, "CANCELLED", 0, 10).content().getFirst().cancelledBy())
+                .isEqualTo("PHARMACY_STAFF");
+        assertThat(staffService.cancel(staff, id, "품절").refundStatus()).isEqualTo("COMPLETED");
         verify(gateway).cancelKakao(eq("tid-1"), any(), eq(5000));
     }
 
