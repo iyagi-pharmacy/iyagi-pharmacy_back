@@ -292,7 +292,7 @@ public class PickupReservationService {
         List<ReservationListItem> content = jdbc.query("""
                 SELECT r.id, r.pharmacy_id, p.name AS pharmacy_name, r.pickup_at, r.status,
                        r.prescription_storage_key, r.prescription_original_name, r.request_memo, r.created_at,
-                       pay.amount AS payment_amount, pay.status AS payment_status,
+                       pay.amount AS payment_amount, pay.status AS payment_status, r.additional_payment_amount,
                        r.confirmed_at, r.status_reason, r.closed_at, pay.refund_status, pay.refund_amount, pay.refunded_at
                 FROM pickup_reservations r JOIN pharmacies p ON p.id = r.pharmacy_id
                 LEFT JOIN payments pay ON pay.id = (
@@ -320,7 +320,7 @@ public class PickupReservationService {
                 SELECT r.id, r.pharmacy_id, p.name AS pharmacy_name, r.consumer_id,
                        u.full_name AS consumer_name, r.pickup_at, r.status,
                        r.prescription_storage_key, r.prescription_original_name, r.request_memo, r.created_at,
-                       pay.amount AS payment_amount, pay.status AS payment_status,
+                       pay.amount AS payment_amount, pay.status AS payment_status, r.additional_payment_amount,
                        r.confirmed_at, r.status_reason, r.closed_at, pay.refund_status, pay.refund_amount, pay.refunded_at
                 FROM pickup_reservations r JOIN pharmacies p ON p.id = r.pharmacy_id
                 JOIN users u ON u.id = r.consumer_id
@@ -371,7 +371,12 @@ public class PickupReservationService {
                 atSeoul(rs.getTimestamp("created_at")), rs.getString("status_reason"),
                 atSeoul(rs.getTimestamp("closed_at")), PickupRefundService.publicStatus(rs.getString("refund_status")),
                 rs.getObject("refund_amount", Integer.class), atSeoul(rs.getTimestamp("refunded_at")),
-                cancelledBy(rs.getString("status"), rs.getTimestamp("confirmed_at")));
+                cancelledBy(rs.getString("status"), rs.getTimestamp("confirmed_at")), additionalPaymentAmount(rs));
+    }
+
+    private Integer additionalPaymentAmount(java.sql.ResultSet rs) throws java.sql.SQLException {
+        return "COMPLETED".equals(rs.getString("status"))
+                ? rs.getObject("additional_payment_amount", Integer.class) : null;
     }
 
     private String reservationNumber(long id) { return "DL-%04d".formatted(id); }
@@ -403,7 +408,7 @@ public class PickupReservationService {
         return jdbc.queryForObject("""
                 SELECT r.id, r.status, r.pickup_at, r.prescription_storage_key,
                        r.prescription_original_name, r.request_memo,
-                       r.confirmed_at, r.completed_at, r.created_at,
+                       r.confirmed_at, r.completed_at, r.created_at, r.additional_payment_amount,
                        p.id AS pharmacy_id, p.name AS pharmacy_name, p.address AS pharmacy_address,
                        p.phone AS pharmacy_phone, u.id AS consumer_id, u.full_name AS consumer_name,
                        pay.id AS payment_id, pay.amount AS payment_amount, pay.status AS payment_status,
@@ -435,7 +440,8 @@ public class PickupReservationService {
                 atSeoul(rs.getTimestamp("created_at")), rs.getString("status_reason"),
                 atSeoul(rs.getTimestamp("closed_at")), PickupRefundService.publicStatus(rs.getString("refund_status")),
                 rs.getObject("refund_amount", Integer.class), atSeoul(rs.getTimestamp("refunded_at")),
-                rs.getString("payment_status"), cancelledBy(rs.getString("status"), rs.getTimestamp("confirmed_at"))), reservationId);
+                rs.getString("payment_status"), cancelledBy(rs.getString("status"), rs.getTimestamp("confirmed_at")),
+                additionalPaymentAmount(rs)), reservationId);
     }
 
     private OffsetDateTime atSeoul(Timestamp value) {
@@ -490,7 +496,7 @@ public class PickupReservationService {
             PrescriptionInfo prescription, String requestMemo, PaymentInfo payment,
             OffsetDateTime confirmedAt, OffsetDateTime completedAt, OffsetDateTime createdAt,
             String statusReason, OffsetDateTime closedAt, String refundStatus, Integer refundAmount,
-            OffsetDateTime refundedAt, String paymentStatus, String cancelledBy) { }
+            OffsetDateTime refundedAt, String paymentStatus, String cancelledBy, Integer additionalPaymentAmount) { }
     public record PharmacyInfo(long pharmacyId, String name, String address, String phone) { }
     public record ConsumerInfo(long consumerId, String name) { }
     public record PrescriptionInfo(String fileName) { }
@@ -502,7 +508,7 @@ public class PickupReservationService {
             OffsetDateTime pickupAt, String status, String prescriptionFileName, String requestMemo,
             Integer paymentAmount, String paymentStatus, OffsetDateTime createdAt,
             String statusReason, OffsetDateTime closedAt, String refundStatus, Integer refundAmount,
-            OffsetDateTime refundedAt, String cancelledBy) { }
+            OffsetDateTime refundedAt, String cancelledBy, Integer additionalPaymentAmount) { }
     public record ActiveReservation(long reservationId, String reservationNumber, long pharmacyId,
             String pharmacyName, OffsetDateTime pickupAt, String status, String paymentStatus) { }
     private record Attempt(long consumerId, long pharmacyId, LocalDateTime pickupAt, String memo, String fileKey,

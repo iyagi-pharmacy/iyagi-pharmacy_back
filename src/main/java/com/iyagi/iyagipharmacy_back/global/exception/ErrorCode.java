@@ -7,6 +7,9 @@ public enum ErrorCode {
     PAYMENT_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, "PAYMENT_UNAVAILABLE", "결제 서비스에 연결할 수 없습니다."),
     PAYMENT_VERIFICATION_FAILED(HttpStatus.CONFLICT, "PAYMENT_VERIFICATION_FAILED", "결제 승인 정보를 확인할 수 없습니다."),
     PAYMENT_ATTEMPT_NOT_FOUND(HttpStatus.NOT_FOUND, "PAYMENT_ATTEMPT_NOT_FOUND", "결제 시도를 찾을 수 없습니다."),
+    PROFILE_IMAGE_NOT_FOUND(HttpStatus.NOT_FOUND, "PROFILE_IMAGE_NOT_FOUND", "프로필 사진을 찾을 수 없습니다."),
+    CHAT_ROOM_NOT_FOUND(HttpStatus.NOT_FOUND, "CHAT_ROOM_NOT_FOUND", "채팅방을 찾을 수 없습니다."),
+
     RESERVATION_NOT_FOUND(HttpStatus.NOT_FOUND, "RESERVATION_NOT_FOUND", "예약 정보를 찾을 수 없습니다."),
     RESERVATION_ACCESS_DENIED(HttpStatus.FORBIDDEN, "RESERVATION_ACCESS_DENIED", "예약에 접근할 권한이 없습니다."),
     INVALID_RESERVATION_STATUS(HttpStatus.CONFLICT, "INVALID_RESERVATION_STATUS", "현재 상태에서는 요청한 작업을 처리할 수 없습니다."),

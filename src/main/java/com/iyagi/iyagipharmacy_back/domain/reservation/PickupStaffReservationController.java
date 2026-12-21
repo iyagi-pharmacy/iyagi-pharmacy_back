@@ -11,6 +11,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -65,6 +66,14 @@ public class PickupStaffReservationController {
             @PathVariable long reservationId) {
         return ApiResponse.success(service.confirm(staff, reservationId));
     }
+
+    @PatchMapping("/api/staff/pickup-reservations/{reservationId}/request-memo")
+    public ApiResponse<PickupStaffReservationService.UpdatedRequestMemo> updateRequestMemo(
+            @AuthenticationPrincipal User staff, @PathVariable long reservationId, @RequestBody RequestMemo request) {
+        return ApiResponse.success(service.updateRequestMemo(staff, reservationId, request.requestMemo()));
+    }
+
+    public record RequestMemo(@com.fasterxml.jackson.annotation.JsonProperty(required = true) String requestMemo) { }
 
     @PostMapping("/api/staff/pickup-reservations/{reservationId}/complete")
     public ApiResponse<PickupStaffReservationService.Completed> complete(@AuthenticationPrincipal User staff,

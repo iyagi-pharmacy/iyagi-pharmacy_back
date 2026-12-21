@@ -92,6 +92,8 @@ public class SecurityConfig {
                                 "/api/v1/ai/conversations/*/events"
                             )
                         .hasRole("CONSUMER")
+                        .requestMatchers("/ws/pickup-chat", "/api/chat-rooms", "/api/chat-rooms/**",
+                                "/api/reservations/*/chat-room").hasAnyRole("CONSUMER", "PHARMACY_STAFF")
                         .anyRequest().authenticated())
                 .addFilterBefore(new SessionAuthenticationFilter(sessions), UsernamePasswordAuthenticationFilter.class)
                 .addFilterBefore(new PickupAccessLogFilter(), CsrfFilter.class)

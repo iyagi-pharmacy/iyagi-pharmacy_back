@@ -351,18 +351,39 @@ POST   /api/staff/reservations/{reservationId}/reject
 POST   /api/staff/reservations/{reservationId}/complete
 ```
 
-`confirm`은 예약 상태 변경과 채팅방 생성을 하나의 트랜잭션으로 처리한다. `complete`는 선택적 `onSitePaymentAmount`를 받는다.
+`confirm`은 예약 상태 변경과 채팅방 생성을 하나의 트랜잭션으로 처리한다. 수령 완료 요청 `POST /api/staff/pickup-reservations/{reservationId}/complete`는 현장에서 받은 금액을 원 단위 정수 `additionalPaymentAmount`로 받는다.
+
+소비자 예약 목록 `GET /api/pickup-reservations`의 `data.content[]`와 예약 상세 `GET /api/pickup-reservations/{reservationId}`의 `data`는 `additionalPaymentAmount`를 반환한다. `COMPLETED`에서는 예약금을 제외한 현장 결제액이며, 현장 결제액이 없으면 `0`이다. 다른 상태에서는 `null`이다.
 
 ### 예약 채팅
 
 ```text
-GET    /api/reservations/{reservationId}/chat-room
-GET    /api/chat-rooms/{roomId}/messages?cursor=
-POST   /api/chat-rooms/{roomId}/messages
-POST   /api/chat-rooms/{roomId}/read
+GET /api/chat-rooms?page=0&size=20
+GET /api/reservations/{reservationId}/chat-room
+GET /api/chat-rooms/{roomId}/messages?cursor=&size=50
 ```
 
-실시간 전송은 WebSocket/SSE를 추가할 수 있지만 저장·권한 검증은 REST와 동일한 서비스 계층을 사용한다.
+REST 응답은 공통 `ApiResponse`를 사용한다.
+
+- 목록의 `data`는 `items`, `page`, `size`, `hasNext`를 반환한다. 화면 번호는 0부터 시작하며 목록은 채팅방 ID 내림차순이다.
+- 목록 항목과 예약별 채팅방의 `data`는 `roomId`, `reservationId`, `reservationStatus`, `counterpartName`, `canSend`, `lastMessage`를 반환한다. 첫 메시지가 없으면 `lastMessage`는 `null`이다.
+- 예약별 채팅방은 `requestMemo`(문자열 또는 `null`), `canEditRequestMemo`(불리언), `participants`도 반환한다. 참여자별 `userId`는 메시지의 `senderId`와 같은 정수 ID이고, `displayId`는 닉네임이다. 등록된 프로필은 `profileImageUrl`에 채팅방 참여자 전용 조회 경로를 제공하며, 사진이 없으면 `null`이다.
+- 이력의 `data`는 `items`, `nextCursor`, `hasNext`, `reservationStatus`, `canSend`를 반환한다. 최신 메시지부터 반환하며, 다음 조회에는 `nextCursor` 값을 전달한다. 첫 호출에는 커서를 생략한다. `size` 기본값은 50이고 허용 범위는 1~100이다. 정렬 기준은 `sentAt DESC, messageId DESC`이며, 커서의 시각과 ID를 기준으로 이전 항목만 조회한다.
+- 메시지 필드는 `messageId`, `roomId`, `senderId`, `content`, `sentAt`이다.
+
+예약 소비자와 소속 약국 담당자가 채팅방을 이용할 수 있다. `CONFIRMED`일 때 전송할 수 있다. `CANCELLED`와 `COMPLETED`는 기존 채팅방을 읽기 전용으로 제공한다. `PENDING_CONFIRMATION`과 `REJECTED`에서는 접근할 수 없다. 채팅방이 없으면 `CHAT_ROOM_NOT_FOUND`, 참여 권한이 없으면 `RESERVATION_ACCESS_DENIED`를 반환한다.
+
+```text
+WebSocket /ws/pickup-chat
+SUBSCRIBE /topic/pickup-chat/rooms/{roomId}
+SEND      /app/pickup-chat/rooms/{roomId}/messages
+```
+
+WebSocket 연결에는 기존 로그인 쿠키와 허용된 프론트 출처를 사용한다. 전송 본문은 `application/json` 형식의 `{"content":"메시지"}`이며 공백만 있는 본문과 2,000자를 초과하는 입력을 거부한다. 구독 메시지는 REST 이력과 같은 필드를 사용하며 DB 저장이 커밋된 뒤 전달된다.
+
+전송·구독 실패 시 STOMP `ERROR` 프레임의 `error-code` 및 `message` 헤더를 읽는다. `ERROR` 이후 WebSocket은 닫힌다. `INVALID_RESERVATION_STATUS`가 오면 채팅방을 다시 조회해 읽기 전용 상태를 표시한다. 재접속 시 먼저 구독하고 REST 최근 이력을 다시 불러와 `messageId`로 중복을 제거한다. 최초 진입과 재접속에서는 50건을 한 번 자동 조회한다. 이전 메시지는 사용자가 위로 스크롤할 때 `nextCursor`로 50건씩 조회한다.
+
+`PATCH /api/staff/pickup-reservations/{reservationId}/request-memo`에 `{"requestMemo":"채팅에서 확인한 추가 요청"}`을 보낸다. 소속 약국 담당자가 `CONFIRMED` 예약에서 기존 메모를 바꿀 수 있다. 메모는 최대 1,000자이며 필드에 `null`을 전달하면 지운다. 응답의 `data`는 `reservationId`와 변경된 `requestMemo`를 반환한다. 소비자와 담당자는 채팅방 또는 예약 상세를 다시 조회하면 최신 메모를 볼 수 있다.
 
 ### 복약 관리
 
@@ -434,7 +455,7 @@ HTTP 상태는 `400` 입력 오류, `401` 미인증, `403` 권한 없음, `404` 
 - 업로드 시 MIME, 크기, 확장자, 악성 파일을 서버에서 검증한다.
 - 처방전 URL은 짧은 만료시간의 서명 URL 또는 인증 스트리밍으로 제공한다.
 - 비밀번호는 단방향 해시로 저장하고 세션 원문 토큰은 저장하지 않는다.
-- 자동 로그인 기간, 제휴 심사·담당자 발급, 취소·환불, 예약 종료 후 채팅 접근, AI 첨부·결과 복원은 미확정이다. 구현 전에 API 계약에 명시한다.
+- 자동 로그인 기간, 제휴 심사·담당자 발급, 취소·환불, AI 첨부·결과 복원은 미확정이다. 구현 전에 API 계약에 명시한다.
 
 ### 승인된 약국 제휴 해지
 
