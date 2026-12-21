@@ -105,6 +105,36 @@ class PhotoIdentificationTests {
     }
 
     @Test
+    void localBrandSearchReturnsOnlyOfficialVariantsWithoutCallingModel() throws Exception {
+        insert(4, "콜대원콜드큐시럽", null, null, null);
+        insert(5, "콜대원코프큐시럽", null, null, null);
+        insert(6, "기타콜대원시럽", null, null, null);
+        var redactor = spy(new PhotoRedactor("local", db, new tools.jackson.databind.json.JsonMapper()));
+        var local = redactor.decode("[\"콜대원\"]".getBytes(java.nio.charset.StandardCharsets.UTF_8), true);
+        doReturn(local).when(redactor).sanitize(image);
+        var chat = mock(ChatClient.class);
+        var adapter = new PhotoReader(chat, redactor);
+        var result = new PhotoIdentification(files, adapter, new PhotoEvidenceRepository(db)).identify(7,81);
+        assertThat(result.cards()).extracting(Candidate::productId).containsExactly(4L, 5L);
+        assertThat(result.cards()).allSatisfy(card -> assertThat(card.matchedClues())
+                .containsExactly(new Clue("PRODUCT_NAME", "콜대원")));
+        verifyNoInteractions(chat);
+        assertThat(identify(Kind.PACKAGE, label("콜대원 콜드큐",null,null)).cards())
+                .extracting(Candidate::productId).containsExactly(4L);
+        assertThatThrownBy(() -> redactor.decode("[\"01000000000\"]".getBytes(), true))
+                .isInstanceOf(java.io.IOException.class);
+    }
+
+    @Test
+    void broadBrandRequiresMorePackageDetails() {
+        for (int i = 4; i <= 9; i++) insert(i, "가상약" + i + "시럽", null, null, null);
+        var result = identify(Kind.PACKAGE, label("가상약",null,null));
+        assertThat(result.status()).isEqualTo(Status.TOO_MANY);
+        assertThat(result.cards()).isEmpty();
+        assertThat(result.message()).contains("전체 품목명", "함량");
+    }
+
+    @Test
     void distinguishesUnreadableNoMatchAndTooMany() {
         assertThat(identify(Kind.UNREADABLE).status()).isEqualTo(Status.UNREADABLE);
         assertThat(identify(Kind.PRESCRIPTION, label(null,"50mg",null)).status()).isEqualTo(Status.UNREADABLE);
@@ -130,9 +160,19 @@ class PhotoIdentificationTests {
         assertThatThrownBy(() -> service.identify(8,81)).isInstanceOf(BusinessException.class);
         verifyNoInteractions(reader);
         var chat = mock(ChatClient.class);
-        var blocked = new PhotoIdentification(files, new PhotoReader(chat, new PhotoRedactor("")),
+        var blocked = new PhotoIdentification(files, new PhotoReader(chat, new PhotoRedactor("", db, new tools.jackson.databind.json.JsonMapper())),
                 new PhotoEvidenceRepository(db));
         assertThatThrownBy(() -> blocked.identify(7,81)).isInstanceOf(AnalysisFailed.class);
+        verifyNoInteractions(chat);
+    }
+
+    @Test
+    void unsafeImageStopsBeforeCallingTheModel() {
+        var redactor = mock(PhotoRedactor.class);
+        var chat = mock(ChatClient.class);
+        when(redactor.sanitize(image)).thenThrow(new PhotoRedactor.Unreadable());
+        var blocked = new PhotoIdentification(files, new PhotoReader(chat, redactor), new PhotoEvidenceRepository(db));
+        assertThat(blocked.identify(7, 81).status()).isEqualTo(Status.UNREADABLE);
         verifyNoInteractions(chat);
     }
 
@@ -147,7 +187,7 @@ class PhotoIdentificationTests {
     void sendsOnlyProcessedBytesAndResolvesModelCluesAgainstCatalog() {
         var redactor = mock(PhotoRedactor.class);
         byte[] sanitized = {4, 5, 6};
-        when(redactor.sanitize(image)).thenReturn(sanitized);
+        when(redactor.sanitize(image)).thenReturn(new PhotoRedactor.Sanitized(sanitized, List.of()));
         var model = mock(ChatModel.class);
         when(model.getOptions()).thenReturn(ChatOptions.builder().build());
         when(model.call(any(Prompt.class))).thenAnswer(invocation -> {
