@@ -12,10 +12,12 @@ public record ConversationDetailResponse(
 ) {
     public record Message(
             long messageId,
+            Long jobId,
             String role,
             String text,
             OffsetDateTime createdAt,
-            List<Attachment> attachments
+            List<Attachment> attachments,
+            String replyErrorCode
     ) {}
 
     // 이전 상담에서는 첨부 파일명만 표시한다.
@@ -28,6 +30,10 @@ public record ConversationDetailResponse(
             String title,
             String description,
             String sourceName,
-            String sourceUrl
+            String sourceUrl,
+            Long productId,
+            String precautions,
+            String directions,
+            String adverseEffects
     ) {}
 }

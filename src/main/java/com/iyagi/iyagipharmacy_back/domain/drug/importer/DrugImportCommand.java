@@ -94,6 +94,9 @@ public final class DrugImportCommand {
                 .addValue("indications", label(text(easy, "efcyQesitm"), permit, "EE_DOC_DATA"))
                 .addValue("directions", label(text(easy, "useMethodQesitm"), permit, "UD_DOC_DATA"))
                 .addValue("precautions", label(warnings.isEmpty() ? null : warnings, permit, "NB_DOC_DATA"))
+                // 허가 자료만 갱신하면 상호작용을 보존하고, e약은요 경고가 갱신되면 삭제도 반영한다.
+                .addValue("hasEasyRow", easy != null)
+                .addValue("interactions", text(easy, "intrcQesitm"))
                 .addValue("adverseEffects", text(easy, "seQesitm"))
                 .addValue("image", text(easy, "itemImage"))
                 .addValue("shelfLife", text(permit, "VALID_TERM"));
@@ -115,12 +118,13 @@ public final class DrugImportCommand {
     // UNIQUE(item_code)가 충돌하면 기존 PK를 유지한다. 누락된 선택 항목은 기존 값을 보존한다.
     private static final String UPSERT = """
             INSERT INTO drug_products (item_code, name, category, manufacturer, indications,
-                directions, precautions, adverse_effects, source_url, pill_image_url, shelf_life_text)
+                directions, precautions, interactions, adverse_effects, source_url, pill_image_url, shelf_life_text)
             VALUES (:code, :name, :category, :manufacturer, :indications, :directions,
-                :precautions, :adverseEffects, :source, :image, :shelfLife)
+                :precautions, :interactions, :adverseEffects, :source, :image, :shelfLife)
             ON DUPLICATE KEY UPDATE name = :name, source_url = :source,
                 category = COALESCE(:category, category), manufacturer = COALESCE(:manufacturer, manufacturer),
                 indications = COALESCE(:indications, indications), directions = COALESCE(:directions, directions),
+                interactions = CASE WHEN :hasEasyRow AND :precautions IS NOT NULL THEN :interactions ELSE interactions END,
                 precautions = COALESCE(:precautions, precautions), adverse_effects = COALESCE(:adverseEffects, adverse_effects),
                 pill_image_url = COALESCE(:image, pill_image_url), shelf_life_text = COALESCE(:shelfLife, shelf_life_text)
             """;

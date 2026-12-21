@@ -1,5 +1,6 @@
 package com.iyagi.iyagipharmacy_back.domain.consultation.service;
 
+import com.iyagi.iyagipharmacy_back.domain.consultation.dto.ConsultationCard;
 import com.iyagi.iyagipharmacy_back.domain.consultation.dto.ConsultationMessageRequest;
 import com.iyagi.iyagipharmacy_back.domain.consultation.dto.ConsultationMessageResponse;
 import com.iyagi.iyagipharmacy_back.domain.consultation.dto.ConversationDetailResponse;
@@ -15,6 +16,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.support.GeneratedKeyHolder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.jdbc.core.RowMapper;
 import com.iyagi.iyagipharmacy_back.global.exception.BusinessException;
 import com.iyagi.iyagipharmacy_back.global.exception.ErrorCode;
@@ -165,16 +167,17 @@ public class ConsultationService {
                         .toList();
 
                 messages.add(new ConversationDetailResponse.Message(
-                        entry.messageId(), entry.role(), entry.text(),
-                        entry.createdAt(), displayAttachments
+                        entry.messageId(), entry.jobId(), entry.role(), entry.text(),
+                        entry.createdAt(), displayAttachments, entry.replyErrorCode()
                 ));
 
                 // 카드가 있는 메시지는 상세 응답의 results에도 담고, 원래 메시지 ID를 보존한다.
                 if (entry.results() != null) {
-                    for (StoredResult card : entry.results()) {
+                    for (ConsultationCard card : entry.results()) {
                         results.add(new ConversationDetailResponse.ResultCard(
                                 entry.messageId(), card.title(), card.description(),
-                                card.sourceName(), card.sourceUrl()
+                                card.sourceName(), card.sourceUrl(), card.productId(),
+                                card.precautions(), card.directions(), card.adverseEffects()
                         ));
                     }
                 }
@@ -195,11 +198,13 @@ public class ConsultationService {
     @JsonIgnoreProperties(ignoreUnknown = true)
     private record StoredMessage(
             long messageId,
+            Long jobId,
             String role,
             String text,
             OffsetDateTime createdAt,
             List<StoredAttachment> attachments,
-            List<StoredResult> results
+            List<ConsultationCard> results,
+            String replyErrorCode
     ) {
     }
 
@@ -207,13 +212,28 @@ public class ConsultationService {
     private record StoredAttachment(String fileName) {
     }
 
-    @JsonIgnoreProperties(ignoreUnknown = true)
-    private record StoredResult(
-            String title,
-            String description,
-            String sourceName,
-            String sourceUrl
-    ) {
+    private static final int CONTEXT_MESSAGES = 20;
+    private static final int CONTEXT_TEXT_LENGTH = 1200;
+
+    // 질문을 보낸 시점에 이미 화면에 표시될 수 있었던 메시지만 문맥에 포함한다.
+    // 같은 방의 후속 작업이 먼저 완료돼도 미래 답변이 이 질문의 후보로 섞이지 않는다.
+    @Transactional(readOnly = true)
+    public List<ConversationTurn> historyBefore(long roomId, long questionId) {
+        String json = jdbc.queryForObject("SELECT messages FROM ai_conversations WHERE id = ?", String.class, roomId);
+        List<StoredMessage> entries = objectMapper.readValue(json, new TypeReference<List<StoredMessage>>() {});
+        var turns = new ArrayList<ConversationTurn>();
+        for (StoredMessage entry : entries) {
+            if (entry.messageId() >= questionId) {
+                break;
+            }
+            var candidates = entry.results() == null || !"ASSISTANT".equals(entry.role())
+                    ? List.<ConversationTurn.Candidate>of()
+                    : entry.results().stream().map(c -> new ConversationTurn.Candidate(c.productId(), c.title())).toList();
+            String text = entry.text() == null ? "" : entry.text();
+            turns.add(new ConversationTurn(entry.messageId(), entry.role(),
+                    text.substring(0, Math.min(text.length(), CONTEXT_TEXT_LENGTH)), candidates));
+        }
+        return turns.subList(Math.max(0, turns.size() - CONTEXT_MESSAGES), turns.size());
     }
 
     private record Cursor(LocalDateTime updatedAt, long id) {
@@ -315,7 +335,7 @@ public class ConsultationService {
         // 현재 트랜잭션에 질문 접수 이벤트를 등록한다.
         // 실제 SSE 전송은 이 메서드의 DB 변경이 커밋된 뒤 시작한다.
         eventPublisher.publishEvent(
-                new ConsultationReplyWorker.MessageAccepted(conversationId, jobId)
+                new ConsultationReplyWorker.MessageAccepted(conversationId, jobId, request.text())
         );
 
         return new ConsultationMessageResponse(jobId, message);
@@ -324,6 +344,17 @@ public class ConsultationService {
     // 같은 상담방의 같은 질문은 한 워커만 처리를 시작할 수 있다.
     @Transactional
     public boolean tryStartReply(long conversationId, long jobId) {
+        var history = lockHistory(conversationId);
+        var question = unfinishedQuestion(history, jobId);
+        if (question == null || Boolean.TRUE.equals(question.get("replyStarted"))) {
+            return false;
+        }
+        question.put("replyStarted", true);
+        saveHistory(conversationId, history);
+        return true;
+    }
+
+    private List<Map<String, Object>> lockHistory(long conversationId) {
         String historyJson = jdbc.queryForObject("""
             SELECT messages
             FROM ai_conversations
@@ -331,11 +362,14 @@ public class ConsultationService {
             FOR UPDATE
             """, String.class, conversationId);
 
-        List<Map<String, Object>> history = objectMapper.readValue(
+        return objectMapper.readValue(
                 historyJson,
                 new TypeReference<List<Map<String, Object>>>() {}
         );
+    }
 
+    // 행 잠금 아래에서 같은 작업의 완료와 실패가 서로 덮어쓰지 않도록 검사한다.
+    private Map<String, Object> unfinishedQuestion(List<Map<String, Object>> history, long jobId) {
         Map<String, Object> question = null;
 
         for (Map<String, Object> entry : history) {
@@ -345,50 +379,34 @@ public class ConsultationService {
             }
 
             // 이전 버전에서 이미 답변을 저장한 질문도 다시 실행하지 않는다.
-            if ("ASSISTANT".equals(entry.get("role"))) {
-                return false;
+            if ("ASSISTANT".equals(entry.get("role")) || entry.get("replyErrorCode") != null) {
+                return null;
             }
-
             if ("USER".equals(entry.get("role"))) {
                 question = entry;
             }
         }
+        return question;
+    }
 
-        if (question == null || Boolean.TRUE.equals(question.get("replyStarted"))) {
+    // 실행기 거절은 질문 접수의 AFTER_COMMIT 콜백에서도 발생할 수 있어 별도로 커밋한다.
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public boolean markReplyFailed(long roomId, long jobId, boolean claimed) {
+        var history = lockHistory(roomId);
+        var question = unfinishedQuestion(history, jobId);
+        if (question == null || (!claimed && Boolean.TRUE.equals(question.get("replyStarted")))) {
             return false;
         }
-
-        // 행 잠금을 잡은 상태에서 표시를 저장한다.
-        // 동시에 다른 워커가 들어오더라도 이 트랜잭션이 끝난 뒤 true를 읽게 된다.
-        question.put("replyStarted", true);
-        saveHistory(conversationId, history);
+        question.put("replyErrorCode", ConsultationReplyWorker.FAILURE_CODE);
+        saveHistory(roomId, history);
         return true;
     }
 
     // 해당 질문의 최종 답변을 처음 저장했으면 true, 이미 저장돼 있으면 false를 반환한다.
     @Transactional
-    public boolean saveFinalReply(long conversationId, long jobId, String text) {
-        String historyJson = jdbc.queryForObject("""
-            SELECT messages
-            FROM ai_conversations
-            WHERE id = ?
-            FOR UPDATE
-            """, String.class, conversationId);
-
-        List<Map<String, Object>> history = objectMapper.readValue(
-                historyJson,
-                new TypeReference<List<Map<String, Object>>>() {}
-        );
-
-        // USER 메시지에도 같은 jobId가 있으므로 ASSISTANT 역할까지 함께 비교한다.
-        // 기존 이력 중 jobId가 없는 메시지도 읽을 수 있게 Number 여부를 먼저 확인한다.
-        boolean alreadySaved = history.stream().anyMatch(entry ->
-                "ASSISTANT".equals(entry.get("role"))
-                        && entry.get("jobId") instanceof Number storedJobId
-                        && storedJobId.longValue() == jobId
-        );
-
-        if (alreadySaved) {
+    public boolean saveFinalReply(long conversationId, long jobId, String text, List<ConsultationCard> cards) {
+        var history = lockHistory(conversationId);
+        if (unfinishedQuestion(history, jobId) == null) {
             return false;
         }
 
@@ -404,7 +422,7 @@ public class ConsultationService {
                 "role", "ASSISTANT",
                 "text", text,
                 "createdAt", OffsetDateTime.now(DB_ZONE).toString(),
-                "results", List.of()
+                "results", cards
         ));
 
         saveHistory(conversationId, history);

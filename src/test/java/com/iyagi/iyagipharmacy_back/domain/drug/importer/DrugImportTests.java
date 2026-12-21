@@ -22,13 +22,13 @@ class DrugImportTests {
         jdbc.execute("""
                 CREATE TABLE drug_products (id BIGINT AUTO_INCREMENT PRIMARY KEY, item_code VARCHAR(64) UNIQUE,
                     name VARCHAR(255) NOT NULL, category VARCHAR(32), manufacturer VARCHAR(255), indications TEXT,
-                    directions TEXT, precautions TEXT, adverse_effects TEXT, source_url VARCHAR(2048),
+                    directions TEXT, precautions TEXT, interactions TEXT, adverse_effects TEXT, source_url VARCHAR(2048),
                     pill_image_url VARCHAR(2048), shelf_life_text VARCHAR(500))
                 """);
         Path easyFile = dir.resolve("easy.json");
         Files.writeString(easyFile, """
                 {"header":{"resultCode":"00"},"body":{"items":[{"itemSeq":"001","itemName":"예시",
-                "efcyQesitm":"효능 원문","atpnWarnQesitm":"경고","atpnQesitm":"주의","seQesitm":null}]}}
+                "efcyQesitm":"효능 원문","atpnWarnQesitm":"경고","atpnQesitm":"주의","intrcQesitm":"상호작용 원문","seQesitm":null}]}}
                 """);
         Path permitFile = dir.resolve("permit.json");
         Files.writeString(permitFile, """
@@ -37,7 +37,17 @@ class DrugImportTests {
                 """);
         var permit = DrugImportCommand.readItems(permitFile.toFile(), "ITEM_SEQ");
         DrugImportCommand.importItems(db, DrugImportCommand.readItems(easyFile.toFile(), "itemSeq"), permit);
+        assertThat(jdbc.queryForObject("select interactions from drug_products", String.class)).isEqualTo("상호작용 원문");
         Long id = jdbc.queryForObject("select id from drug_products", Long.class);
+
+        // 허가 자료만 다시 받아도 e약은요에서 가져온 상호작용은 유지해야 한다.
+        Files.writeString(permitFile, """
+                [{"ITEM_SEQ":"001","ITEM_NAME":"허가명","NB_DOC_DATA":"<DOC><PARAGRAPH>허가 주의사항</PARAGRAPH></DOC>"}]
+                """);
+        DrugImportCommand.importItems(db, Map.of(), DrugImportCommand.readItems(permitFile.toFile(), "ITEM_SEQ"));
+        var updated = jdbc.queryForMap("select precautions, interactions from drug_products where id = ?", id);
+        assertThat(updated.get("precautions")).isEqualTo("허가 주의사항");
+        assertThat(updated.get("interactions")).isEqualTo("상호작용 원문");
 
         Files.writeString(easyFile, """
                 [{"itemSeq":"001","itemName":"예시","efcyQesitm":"  ","atpnQesitm":"갱신된 주의"}]
@@ -50,6 +60,7 @@ class DrugImportTests {
         assertThat(row.get("indications")).isEqualTo("효능 원문");
         assertThat(row.get("directions")).isEqualTo("용법 원문");
         assertThat(row.get("precautions")).isEqualTo("갱신된 주의");
+        assertThat(row.get("interactions")).isNull();
         assertThat(row.get("adverse_effects")).isNull();
         assertThat(row.get("source_url")).isEqualTo("https://nedrug.mfds.go.kr/pbp/CCBBB01/getItemDetail?itemSeq=001");
 

@@ -2,8 +2,13 @@ package com.iyagi.iyagipharmacy_back.domain.consultation.controller;
 
 import com.iyagi.iyagipharmacy_back.domain.consultation.service.ConsultationService;
 
+import com.iyagi.iyagipharmacy_back.domain.consultation.service.SymptomConsultation;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import static org.mockito.Mockito.when;
+import com.iyagi.iyagipharmacy_back.domain.consultation.dto.ConsultationCard;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.List;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -54,6 +59,7 @@ class ConsultationApiTests {
     @Autowired JdbcTemplate jdbc;
     @Autowired ObjectMapper objectMapper;
     @Autowired ConsultationService consultationService;
+    @MockitoBean SymptomConsultation symptoms;
 
     @BeforeEach
     void prepareConversationTable() {
@@ -68,6 +74,12 @@ class ConsultationApiTests {
                 updated_at TIMESTAMP NOT NULL
             )
             """);
+    }
+
+    private void seedHistory(long conversationId, String history) {
+        // H2는 UTF-8 바이트로 전달한 값을 JSON 배열로 읽고, 문자열로 전달한 값은 다시 인코딩한다.
+        jdbc.update("UPDATE ai_conversations SET messages = ? WHERE id = ?",
+                history.getBytes(java.nio.charset.StandardCharsets.UTF_8), conversationId);
     }
 
     private Cookie consumerSession(String loginId) {
@@ -388,9 +400,7 @@ class ConsultationApiTests {
             ]
             """;
 
-        // H2의 JSON 컬럼에 문자열 대신 JSON 배열로 저장해, 이력이 있는 상담방을 준비한다.
-        jdbc.update("UPDATE ai_conversations SET messages = ? FORMAT JSON WHERE id = ?",
-                history, conversationId);
+        seedHistory(conversationId, history);
 
         var response = mvc.perform(get("/api/v1/ai/conversations/" + conversationId).cookie(owner))
                 .andExpect(status().isOk())
@@ -523,6 +533,10 @@ class ConsultationApiTests {
         long conversationId = createConversation(owner);
         String roomUrl = "/api/v1/ai/conversations/" + conversationId;
 
+        String expectedReply = "증상이 언제 시작됐나요?";
+        when(symptoms.answer("저장된 답변을 다시 보고 싶어요.", List.of()))
+                .thenReturn(SymptomConsultation.Reply.text(expectedReply));
+
         // 실제 사용자와 같은 경로로 질문을 보낸다. 202는 질문 접수가 끝났다는 뜻이다.
         mvc.perform(post(roomUrl + "/messages")
                         .cookie(owner)
@@ -537,7 +551,6 @@ class ConsultationApiTests {
                             """))
                 .andExpect(status().isAccepted());
 
-        String expectedReply = "질문을 받았어요. 상담 답변 전송을 확인하는 테스트 메시지예요.";
 
         // 답변은 별도 스레드에서 저장하므로, 최대 5초 동안 상세 API를 다시 조회한다.
         // 기대한 답변이 보이면 5초를 채우지 않고 바로 통과한다.
@@ -547,8 +560,36 @@ class ConsultationApiTests {
                     .andExpect(jsonPath("$.messages.length()").value(2))
                     .andExpect(jsonPath("$.messages[0].role").value("USER"))
                     .andExpect(jsonPath("$.messages[1].role").value("ASSISTANT"))
+                    .andExpect(jsonPath("$.messages[0].jobId").value(1))
+                    .andExpect(jsonPath("$.messages[1].jobId").value(1))
                     .andExpect(jsonPath("$.messages[1].text").value(expectedReply));
         });
+    }
+
+    @Test
+    void reconnectsAfterFailureAndRestoresTerminalState() throws Exception {
+        Cookie owner = consumerSession("reply-failure");
+        long id = createConversation(owner);
+        String url = "/api/v1/ai/conversations/" + id;
+        when(symptoms.answer("질문", List.of())).thenThrow(new IllegalStateException("모델 호출 실패"));
+        mvc.perform(post(url + "/messages").cookie(owner).with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"mode":"SYMPTOM","text":"질문","clientMessageId":"fail-1"}
+                                """))
+                .andExpect(status().isAccepted());
+
+        // Last-Event-ID가 있는 재연결도 스트림을 열고, 종료 상태는 기존 상세 API에서 복원한다.
+        mvc.perform(get(url + "/events").cookie(owner).header("Last-Event-ID", "previous-event")
+                        .accept(MediaType.TEXT_EVENT_STREAM))
+                .andExpect(status().isOk()).andExpect(request().asyncStarted());
+        await().atMost(Duration.ofSeconds(5)).untilAsserted(() ->
+                mvc.perform(get(url).cookie(owner)).andExpect(status().isOk())
+                        .andExpect(jsonPath("$.messages.length()").value(1))
+                        .andExpect(jsonPath("$.messages[0].jobId").value(1))
+                        .andExpect(jsonPath("$.messages[0].replyErrorCode").value("AI_JOB_FAILED")));
+        assertThat(consultationService.tryStartReply(id, 1)).isFalse();
+        assertThat(consultationService.saveFinalReply(id, 1, "중복 완료", List.of())).isFalse();
     }
 
     // 같은 작업의 최종 답변을 두 번 저장해도 첫 답변 한 건만 이력에 남는지 확인한다.
@@ -578,14 +619,28 @@ class ConsultationApiTests {
                 .required("jobId").asLong();
 
         // 두 번째에 다른 문구를 전달해 중복 추가뿐 아니라 기존 답변을 덮어쓰는 경우도 잡는다.
-        assertThat(consultationService.saveFinalReply(conversationId, jobId, "첫 번째 답변"))
+        var cards = List.of(
+                new ConsultationCard(83L, "첫 품목", "효능 가", "식약처", "url-a", null, null, null),
+                new ConsultationCard(19L, "두 번째 품목", "효능 나", "식약처", "url-b", "주의 원문", null, null));
+        assertThat(consultationService.saveFinalReply(conversationId, jobId, "첫 번째 답변", cards))
                 .isTrue();
-        assertThat(consultationService.saveFinalReply(conversationId, jobId, "재시도 답변"))
+        assertThat(consultationService.saveFinalReply(conversationId, jobId, "재시도 답변", List.of()))
                 .isFalse();
+
+        // 다음 질문은 같은 방의 두 후보만 같은 순서로 본다. 더 이른 시점이나 다른 방은 제외한다.
+        assertThat(consultationService.historyBefore(conversationId, 3).getLast().candidates())
+                .extracting(candidate -> candidate.productId()).containsExactly(83L, 19L);
+        assertThat(consultationService.historyBefore(conversationId, 2)).hasSize(1);
+        assertThat(consultationService.historyBefore(createConversation(owner), 3)).isEmpty();
 
         // 상세 이력에는 사용자 질문 한 건과 처음 저장한 AI 답변 한 건만 있어야 한다.
         mvc.perform(get(roomUrl).cookie(owner))
                 .andExpect(status().isOk())
+                .andExpect(jsonPath("$.results.length()").value(2))
+                .andExpect(jsonPath("$.results[0].productId").value(83))
+                .andExpect(jsonPath("$.results[1].productId").value(19))
+                .andExpect(jsonPath("$.results[1].messageId").value(2))
+                .andExpect(jsonPath("$.results[1].precautions").value("주의 원문"))
                 .andExpect(jsonPath("$.messages.length()").value(2))
                 .andExpect(jsonPath("$.messages[0].role").value("USER"))
                 .andExpect(jsonPath("$.messages[1].role").value("ASSISTANT"))
@@ -610,8 +665,7 @@ class ConsultationApiTests {
               "createdAt": "2026-12-19T09:00:00+09:00"
             }]
             """;
-        jdbc.update("UPDATE ai_conversations SET messages = ? FORMAT JSON WHERE id = ?",
-                history, conversationId);
+        seedHistory(conversationId, history);
 
         // 첫 호출은 작업을 시작하고, 서비스 메서드가 반환될 때 변경이 커밋된다.
         assertThat(consultationService.tryStartReply(conversationId, jobId)).isTrue();
