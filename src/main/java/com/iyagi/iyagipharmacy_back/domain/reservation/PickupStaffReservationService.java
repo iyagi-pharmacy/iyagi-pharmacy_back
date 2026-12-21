@@ -13,6 +13,7 @@ import org.springframework.core.io.Resource;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 @Service
 public class PickupStaffReservationService {
@@ -20,8 +21,13 @@ public class PickupStaffReservationService {
     private final PickupReservationService reservations;
     private final FileStorageService storage;
 
+    private final TransactionTemplate transactions;
+    private final PickupRefundService refunds;
+
     public PickupStaffReservationService(JdbcTemplate jdbc, PickupReservationService reservations,
-            FileStorageService storage) {
+            FileStorageService storage, TransactionTemplate transactions, PickupRefundService refunds) {
+        this.transactions = transactions;
+        this.refunds = refunds;
         this.jdbc = jdbc;
         this.reservations = reservations;
         this.storage = storage;
@@ -39,11 +45,14 @@ public class PickupStaffReservationService {
         return new StaffDetail(detail.reservationId(), detail.reservationNumber(), detail.status(),
                 new StaffConsumer(detail.consumer().consumerId(), detail.consumer().name(), phone),
                 detail.pharmacy(), detail.pickupAt(), detail.prescription(), detail.requestMemo(),
-                detail.payment(), detail.confirmedAt(), detail.completedAt(), detail.createdAt());
+                detail.payment(), detail.confirmedAt(), detail.completedAt(), detail.createdAt(),
+                detail.statusReason(), detail.closedAt(), detail.paymentStatus(), detail.refundStatus(),
+                detail.refundAmount(), detail.refundedAt(), detail.cancelledBy());
     }
 
     public PrescriptionDownload prescription(User staff, long reservationId) {
-        requireAssigned(staff, reservationId, false);
+        if (PickupReservationService.isClosed(requireAssigned(staff, reservationId, false).status()))
+            throw new BusinessException(ErrorCode.RESERVATION_ACCESS_DENIED);
         List<PrescriptionInfo> files = jdbc.query("""
                 SELECT prescription_storage_key, prescription_original_name
                 FROM pickup_reservations WHERE id = ?
@@ -58,6 +67,35 @@ public class PickupStaffReservationService {
             default -> "application/octet-stream";
         };
         return new PrescriptionDownload(storage.load(file.storageKey()), name, mediaType);
+    }
+
+    public PickupReservationService.Cancelled cancel(User staff, long reservationId, String reason) {
+        return reservations.cancelAsStaff(staff, reservationId, reason);
+    }
+
+    public record Rejected(long reservationId, String status, String statusReason, OffsetDateTime closedAt,
+            String paymentStatus, String refundStatus, Integer refundAmount, OffsetDateTime refundedAt) { }
+
+    public Rejected reject(User staff, long reservationId, String reason) {
+        String normalized = PickupReservationService.validateReason(reason);
+        var payment = transactions.execute(tx -> {
+            var state = requireAssigned(staff, reservationId, true);
+            if ("REJECTED".equals(state.status()) && normalized.equals(jdbc.queryForObject(
+                    "SELECT status_reason FROM pickup_reservations WHERE id = ?", String.class, reservationId)))
+                return null;
+            if (!"PENDING_CONFIRMATION".equals(state.status()))
+                throw new BusinessException(ErrorCode.INVALID_RESERVATION_STATUS);
+            jdbc.update("""
+                    UPDATE pickup_reservations SET status = 'REJECTED', status_reason = ?,
+                        closed_at = CURRENT_TIMESTAMP(6) WHERE id = ?
+                    """, normalized, reservationId);
+            return refunds.prepare(reservationId);
+        });
+        // Commit the rejection before contacting Kakao. Replayed requests only read the result.
+        if (payment != null) refunds.cancel(payment);
+        var result = detail(staff, reservationId);
+        return new Rejected(reservationId, result.status(), result.statusReason(), result.closedAt(),
+                result.paymentStatus(), result.refundStatus(), result.refundAmount(), result.refundedAt());
     }
 
     @Transactional
@@ -137,7 +175,9 @@ public class PickupStaffReservationService {
             StaffConsumer consumer, PickupReservationService.PharmacyInfo pharmacy,
             OffsetDateTime pickupAt, PickupReservationService.PrescriptionInfo prescription,
             String requestMemo, PickupReservationService.PaymentInfo payment,
-            OffsetDateTime confirmedAt, OffsetDateTime completedAt, OffsetDateTime createdAt) { }
+            OffsetDateTime confirmedAt, OffsetDateTime completedAt, OffsetDateTime createdAt,
+            String statusReason, OffsetDateTime closedAt, String paymentStatus, String refundStatus,
+            Integer refundAmount, OffsetDateTime refundedAt, String cancelledBy) { }
     public record PrescriptionDownload(Resource resource, String fileName, String mediaType) { }
     public record Confirmed(long reservationId, String status, OffsetDateTime confirmedAt, long chatRoomId) { }
     public record Completed(long reservationId, String status, int additionalPaymentAmount,

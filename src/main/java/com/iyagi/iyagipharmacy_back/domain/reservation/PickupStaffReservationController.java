@@ -22,6 +22,14 @@ public class PickupStaffReservationController {
 
     public PickupStaffReservationController(PickupStaffReservationService service) { this.service = service; }
 
+    public record CancelRequest(String statusReason) { }
+
+    @PostMapping("/api/staff/pickup-reservations/{reservationId}/cancel")
+    public ApiResponse<PickupReservationService.Cancelled> cancel(@AuthenticationPrincipal User user,
+            @PathVariable long reservationId, @RequestBody(required = false) CancelRequest request) {
+        return ApiResponse.success(service.cancel(user, reservationId, request == null ? null : request.statusReason()));
+    }
+
     @GetMapping("/api/staff/pickup-reservations")
     public ApiResponse<PickupReservationService.ReservationPage> list(@AuthenticationPrincipal User staff,
             @RequestParam(required = false) String status, @RequestParam(defaultValue = "0") int page,
@@ -42,6 +50,14 @@ public class PickupStaffReservationController {
                 .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment()
                         .filename(file.fileName(), StandardCharsets.UTF_8).build().toString())
                 .body(file.resource());
+    }
+
+    public record RejectRequest(String statusReason) { }
+
+    @PostMapping("/api/staff/pickup-reservations/{reservationId}/reject")
+    public ApiResponse<PickupStaffReservationService.Rejected> reject(@AuthenticationPrincipal User staff,
+            @PathVariable long reservationId, @RequestBody(required = false) RejectRequest request) {
+        return ApiResponse.success(service.reject(staff, reservationId, request == null ? null : request.statusReason()));
     }
 
     @PostMapping("/api/staff/pickup-reservations/{reservationId}/confirm")

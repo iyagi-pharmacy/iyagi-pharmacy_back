@@ -89,5 +89,47 @@ public class PickupPaymentGateway {
         }
     }
 
+    enum RefundResult { COMPLETED, AVAILABLE, UNKNOWN, DENIED }
+
+    RefundResult cancelKakao(String tid, String orderId, int amount) {
+        return refundRequest(tid, orderId, amount, true);
+    }
+
+    RefundResult lookupKakao(String tid, String orderId, int amount) {
+        return refundRequest(tid, orderId, amount, false);
+    }
+
+    private RefundResult refundRequest(String tid, String orderId, int amount, boolean cancel) {
+        if (kakaoSecret.isBlank()) return cancel ? RefundResult.DENIED : RefundResult.UNKNOWN;
+        try {
+            var body = cancel
+                    ? Map.of("cid", "TC0ONETIME", "tid", tid, "cancel_amount", amount, "cancel_tax_free_amount", 0)
+                    : Map.of("cid", "TC0ONETIME", "tid", tid);
+            JsonNode result = kakao.post().uri(cancel ? "/online/v1/payment/cancel" : "/online/v1/payment/order")
+                    .header("Authorization", "SECRET_KEY " + kakaoSecret)
+                    .contentType(MediaType.APPLICATION_JSON).body(body).retrieve().body(JsonNode.class);
+            if (result == null || !tid.equals(result.path("tid").asText(""))
+                    || !orderId.equals(result.path("partner_order_id").asText(""))
+                    || !"TC0ONETIME".equals(result.path("cid").asText(""))
+                    || result.path("amount").path("total").asInt(-1) != amount)
+                return RefundResult.UNKNOWN;
+            String status = result.path("status").asText("");
+            int available = result.path("cancel_available_amount").path("total").asInt(-1);
+            if ("CANCEL_PAYMENT".equals(status) && available == 0
+                    && result.path("canceled_amount").path("total").asInt(-1) == amount)
+                return RefundResult.COMPLETED;
+            if (!cancel && "SUCCESS_PAYMENT".equals(status) && available == amount)
+                return RefundResult.AVAILABLE;
+        } catch (RestClientResponseException error) {
+            int code = error.getStatusCode().value();
+            log.warn("Kakao refund request failed: cancel={}, status={}", cancel, code);
+            if (cancel && code >= 400 && code < 500 && code != 408 && code != 429)
+                return RefundResult.DENIED;
+        } catch (org.springframework.web.client.RestClientException error) {
+            log.warn("Kakao refund request unavailable: {}", error.getClass().getSimpleName());
+        }
+        return RefundResult.UNKNOWN;
+    }
+
     public record KakaoReady(String tid, String redirectUrl) { }
 }
