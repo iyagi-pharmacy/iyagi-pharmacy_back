@@ -12,6 +12,7 @@ import java.util.List;
 import org.springframework.core.io.Resource;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -23,9 +24,12 @@ public class PickupStaffReservationService {
 
     private final TransactionTemplate transactions;
     private final PickupRefundService refunds;
+    private final ApplicationEventPublisher events;
 
     public PickupStaffReservationService(JdbcTemplate jdbc, PickupReservationService reservations,
-            FileStorageService storage, TransactionTemplate transactions, PickupRefundService refunds) {
+            FileStorageService storage, TransactionTemplate transactions, PickupRefundService refunds,
+            ApplicationEventPublisher events) {
+        this.events = events;
         this.transactions = transactions;
         this.refunds = refunds;
         this.jdbc = jdbc;
@@ -118,6 +122,24 @@ public class PickupStaffReservationService {
                 Long.class, reservationId);
         return new Confirmed(reservationId, "CONFIRMED", now.atOffset(ZoneOffset.ofHours(9)), roomId);
     }
+
+    @Transactional
+    public UpdatedRequestMemo updateRequestMemo(User staff, long reservationId, String requestMemo) {
+        if (requestMemo != null && requestMemo.length() > 1000)
+            throw new BusinessException(ErrorCode.INVALID_INPUT);
+        var state = requireAssigned(staff, reservationId, true);
+        if (!"CONFIRMED".equals(state.status()))
+            throw new BusinessException(ErrorCode.INVALID_RESERVATION_STATUS);
+        jdbc.update("UPDATE pickup_reservations SET request_memo = ? WHERE id = ?", requestMemo, reservationId);
+        jdbc.query("SELECT id FROM pickup_chat_rooms WHERE reservation_id = ?",
+                (rs, row) -> rs.getLong("id"), reservationId).stream().findFirst()
+                .ifPresent(roomId -> events.publishEvent(new RequestMemoChanged(roomId, reservationId)));
+        return new UpdatedRequestMemo(reservationId, requestMemo);
+    }
+
+    public record RequestMemoChanged(long roomId, long reservationId) { }
+
+    public record UpdatedRequestMemo(long reservationId, String requestMemo) { }
 
     @Transactional
     public Completed complete(User staff, long reservationId, int additionalPaymentAmount) {
