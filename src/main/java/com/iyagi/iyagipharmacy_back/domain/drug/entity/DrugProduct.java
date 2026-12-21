@@ -75,6 +75,26 @@ public class DrugProduct {
     @Column(name = "pill_image_url", length = 2048)
     private String pillImageUrl;
 
+    // 최신 낱알식별 자료에 포함된 품목인지 구분한다. 양면 단서는 원본 순서대로 보존한다.
+    @Column(name = "pill_identified", nullable = false)
+    @org.hibernate.annotations.ColumnDefault("false")
+    private boolean pillIdentified;
+
+    @Column(name = "pill_shape", length = 120)
+    private String pillShape;
+
+    @Column(name = "pill_color1", length = 120)
+    private String pillColor1;
+
+    @Column(name = "pill_color2", length = 120)
+    private String pillColor2;
+
+    @Column(name = "line_front", length = 120)
+    private String lineFront;
+
+    @Column(name = "line_back", length = 120)
+    private String lineBack;
+
     // 허가 자료의 사용기간입니다. 예를 들어 "제조일로부터 36개월"입니다.
     @Column(name = "shelf_life_text", length = 500)
     private String shelfLifeText;

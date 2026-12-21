@@ -1,4 +1,4 @@
-"""식약처 두 API를 끝까지 조회하고 품목 코드순으로 기존 JAR 적재 명령에 전달한다."""
+"""식약처 품목 또는 낱알 자료를 수집해 JAR 적재 명령에 전달한다."""
 import argparse
 from contextlib import nullcontext
 from concurrent.futures import ThreadPoolExecutor
@@ -19,7 +19,10 @@ SERVICES = (
     ("easy", "DrbEasyDrugInfoService/getDrbEasyDrugList", "itemSeq"),
     ("permit", "DrugPrdtPrmsnInfoService08/getDrugPrdtPrmsnDtlInq08", "ITEM_SEQ"),
 )
+PILLS = ("pill", "MdcinGrnIdntfcInfoService03/getMdcinGrnIdntfcInfoList03", "ITEM_SEQ")
 FIELDS = {
+    "pill": ("ITEM_SEQ", "PRINT_FRONT", "PRINT_BACK", "DRUG_SHAPE", "COLOR_CLASS1", "COLOR_CLASS2",
+             "LINE_FRONT", "LINE_BACK", "ITEM_IMAGE", "FORM_CODE_NAME"),
     "easy": ("itemSeq", "itemName", "entpName", "efcyQesitm", "useMethodQesitm", "atpnWarnQesitm",
              "atpnQesitm", "intrcQesitm", "seQesitm", "itemImage"),
     "permit": ("ITEM_SEQ", "ITEM_NAME", "ENTP_NAME", "ETC_OTC_CODE", "VALID_TERM", "EE_DOC_DATA",
@@ -92,7 +95,7 @@ def download(db, service, endpoint, code_field, key):
             if not code:
                 raise ValueError(f"{service} {number}페이지 품목 코드 누락")
             # 한 품목에 여러 이미지 행이 올 수 있다. 최근 수정일 우선, 동률은 고정 순서로 선택한다.
-            updated = str(row.get("updateDe") or row.get("CHANGE_DATE") or "")
+            updated = str(row.get("updateDe") or row.get("CHANGE_DATE") or row.get("IMG_REGIST_TS") or "")
             payload = json.dumps({k: row[k] for k in FIELDS[service] if k in row}, ensure_ascii=False)
             db.execute("""
                 INSERT INTO items(code, source, payload, updated) VALUES (?, ?, ?, ?)
@@ -117,7 +120,7 @@ def import_catalog(db, folder, jar):
     cursor = db.execute("""
         SELECT code, MAX(CASE WHEN source='easy' THEN payload END),
                      MAX(CASE WHEN source='permit' THEN payload END)
-        FROM items GROUP BY code ORDER BY code
+        FROM items WHERE source IN ('easy','permit') GROUP BY code ORDER BY code
     """)
     count = 0
     while rows := cursor.fetchmany(250):
@@ -132,10 +135,20 @@ def import_catalog(db, folder, jar):
     print(f"총 {count}개 품목 적재 완료", flush=True)
 
 
+def import_pills(db, folder, jar):
+    # 전체 페이지를 받은 뒤 한 번에 넘겨야 중간 실패로 이전 식별 자료가 일부만 교체되지 않는다.
+    rows = db.execute("SELECT payload FROM items WHERE source='pill' ORDER BY code")
+    path = folder / "pills.json"
+    path.write_text("[" + ",".join(row[0] for row in rows) + "]", encoding="utf-8")
+    java = Path(os.environ["JAVA_HOME"]) / "bin/java" if os.environ.get("JAVA_HOME") else "java"
+    subprocess.run([java, "-jar", jar, "--import-drugs", "--pills-only", str(path)], check=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--jar", required=True, type=Path)
     parser.add_argument("--cache", type=Path, help="다운로드를 재개할 전용 디렉터리")
+    parser.add_argument("--pills-only", action="store_true", help="기존 품목에 낱알식별 자료만 동기화")
     args = parser.parse_args()
     if not args.jar.is_file():
         parser.error("실행 가능한 Spring Boot JAR 경로를 확인하세요.")
@@ -151,6 +164,15 @@ def main():
             db.execute("PRAGMA journal_mode=WAL")
             db.execute("CREATE TABLE IF NOT EXISTS items(code TEXT, source TEXT, payload TEXT, updated TEXT, PRIMARY KEY(code, source))")
             db.execute("CREATE TABLE IF NOT EXISTS progress(source TEXT PRIMARY KEY, received INTEGER, next_page INTEGER, total INTEGER)")
+            if args.pills_only:
+                # 실패한 수집만 이어받고, 성공한 이전 실행의 캐시는 새 동기화에 사용하지 않는다.
+                if db.execute("SELECT 1 FROM progress WHERE source='pill' AND received=total").fetchone():
+                    with db:
+                        db.execute("DELETE FROM items WHERE source='pill'")
+                        db.execute("DELETE FROM progress WHERE source='pill'")
+                download(db, *PILLS, unquote(os.environ["MFDS_SERVICE_KEY"].strip()))
+                import_pills(db, folder, args.jar)
+                return
             for service, endpoint, field in SERVICES:
                 download(db, service, endpoint, field, unquote(os.environ["MFDS_SERVICE_KEY"].strip()))
             import_catalog(db, folder, args.jar)

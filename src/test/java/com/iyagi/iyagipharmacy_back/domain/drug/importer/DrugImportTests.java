@@ -73,4 +73,55 @@ class DrugImportTests {
                 .isInstanceOf(IllegalArgumentException.class);
         assertThat(jdbc.queryForObject("select name from drug_products", String.class)).isEqualTo("허가명");
     }
+    @Test
+    void refreshesOnlyRegisteredPillsAndRollsBackInvalidSnapshots() throws Exception {
+        var db = new DriverManagerDataSource("jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=MySQL;DB_CLOSE_DELAY=-1", "sa", "");
+        var jdbc = new JdbcTemplate(db);
+        jdbc.execute("""
+                CREATE TABLE drug_products (id BIGINT PRIMARY KEY, item_code VARCHAR(64) UNIQUE,
+                    name VARCHAR(255), precautions TEXT, imprint_front VARCHAR(120), imprint_back VARCHAR(120),
+                    dosage_form VARCHAR(100), pill_image_url VARCHAR(2048))
+                """);
+        jdbc.execute(Files.readString(Path.of("docs/sql/045-pill-identification.sql")));
+        jdbc.update("INSERT INTO drug_products(id,item_code,name,precautions) VALUES (41,'001','기존명','주의'),(42,'002','두번째',NULL)");
+        Path file = dir.resolve("pills.json");
+        Files.writeString(file, """
+                {"header":{"resultCode":"00"},"body":{"items":{"item":[
+                    {"ITEM_SEQ":"001","PRINT_FRONT":" A ","PRINT_BACK":"B","DRUG_SHAPE":"원형",
+                    "COLOR_CLASS1":"하양","COLOR_CLASS2":"분홍","LINE_FRONT":"-","LINE_BACK":"+",
+                    "ITEM_IMAGE":"https://example.test/item","FORM_CODE_NAME":"정제"},
+                    {"ITEM_SEQ":"002","PRINT_FRONT":"C"},{"ITEM_SEQ":"003","PRINT_FRONT":"D"}]}}}
+                """);
+        var pills = DrugImportCommand.readItems(file.toFile(), "ITEM_SEQ");
+        assertThat(DrugImportCommand.importPills(db, pills)).isEqualTo(2);
+        assertThat(DrugImportCommand.importPills(db, pills)).isEqualTo(2);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM drug_products", Integer.class)).isEqualTo(2);
+        var row = jdbc.queryForMap("SELECT * FROM drug_products WHERE id=41");
+        assertThat(row.get("name")).isEqualTo("기존명");
+        assertThat(row.get("precautions")).isEqualTo("주의");
+        assertThat(row.get("imprint_front")).isEqualTo("A");
+        assertThat(row.get("imprint_back")).isEqualTo("B");
+        assertThat(row.get("pill_shape")).isEqualTo("원형");
+        assertThat(row.get("pill_color1")).isEqualTo("하양");
+        assertThat(row.get("pill_color2")).isEqualTo("분홍");
+        assertThat(row.get("line_front")).isEqualTo("-");
+        assertThat(row.get("line_back")).isEqualTo("+");
+        assertThat(row.get("dosage_form")).isEqualTo("정제");
+        assertThat(row.get("pill_image_url")).isEqualTo("https://example.test/item");
+
+        assertThatThrownBy(() -> DrugImportCommand.importPills(db, Map.of("003", pills.get("003"))))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> DrugImportCommand.importPills(db, Map.of()))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM drug_products WHERE pill_identified", Integer.class)).isEqualTo(2);
+
+        Files.writeString(file, """
+                [{"ITEM_SEQ":"001","PRINT_FRONT":"NEW"}]
+                """);
+        DrugImportCommand.importPills(db, DrugImportCommand.readItems(file.toFile(), "ITEM_SEQ"));
+        assertThat(jdbc.queryForObject("SELECT imprint_front FROM drug_products WHERE id=41", String.class)).isEqualTo("NEW");
+        assertThat(jdbc.queryForObject("SELECT imprint_back FROM drug_products WHERE id=41", String.class)).isNull();
+        assertThat(jdbc.queryForObject("SELECT pill_identified FROM drug_products WHERE id=42", Boolean.class)).isFalse();
+        assertThat(jdbc.queryForObject("SELECT imprint_front FROM drug_products WHERE id=42", String.class)).isNull();
+    }
 }
