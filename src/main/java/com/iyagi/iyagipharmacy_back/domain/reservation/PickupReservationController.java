@@ -61,6 +61,14 @@ public class PickupReservationController {
         return ApiResponse.success(service.retry(user, attemptId));
     }
 
+    public record CancelRequest(String statusReason) { }
+
+    @PostMapping("/api/pickup-reservations/{reservationId}/cancel")
+    public ApiResponse<PickupReservationService.Cancelled> cancel(@AuthenticationPrincipal User user,
+            @PathVariable long reservationId, @RequestBody(required = false) CancelRequest request) {
+        return ApiResponse.success(service.cancel(user, reservationId, request == null ? null : request.statusReason()));
+    }
+
     @GetMapping("/api/pickup-reservations")
     public ApiResponse<PickupReservationService.ReservationPage> mine(@AuthenticationPrincipal User user,
             @RequestParam(required = false) String status,
