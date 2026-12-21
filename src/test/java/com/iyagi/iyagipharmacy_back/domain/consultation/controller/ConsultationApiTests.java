@@ -76,6 +76,12 @@ class ConsultationApiTests {
             """);
     }
 
+    private void seedHistory(long conversationId, String history) {
+        // H2는 UTF-8 바이트로 전달한 값을 JSON 배열로 읽고, 문자열로 전달한 값은 다시 인코딩한다.
+        jdbc.update("UPDATE ai_conversations SET messages = ? WHERE id = ?",
+                history.getBytes(java.nio.charset.StandardCharsets.UTF_8), conversationId);
+    }
+
     private Cookie consumerSession(String loginId) {
         // 매번 독립적인 테스트 소비자를 만들어 실제 계정이나 비밀번호에 의존하지 않는다.
         User user = users.saveAndFlush(new User(
@@ -394,9 +400,7 @@ class ConsultationApiTests {
             ]
             """;
 
-        // H2의 JSON 컬럼에 문자열 대신 JSON 배열로 저장해, 이력이 있는 상담방을 준비한다.
-        jdbc.update("UPDATE ai_conversations SET messages = ? FORMAT JSON WHERE id = ?",
-                history, conversationId);
+        seedHistory(conversationId, history);
 
         var response = mvc.perform(get("/api/v1/ai/conversations/" + conversationId).cookie(owner))
                 .andExpect(status().isOk())
@@ -661,8 +665,7 @@ class ConsultationApiTests {
               "createdAt": "2026-12-19T09:00:00+09:00"
             }]
             """;
-        jdbc.update("UPDATE ai_conversations SET messages = ? FORMAT JSON WHERE id = ?",
-                history, conversationId);
+        seedHistory(conversationId, history);
 
         // 첫 호출은 작업을 시작하고, 서비스 메서드가 반환될 때 변경이 커밋된다.
         assertThat(consultationService.tryStartReply(conversationId, jobId)).isTrue();
