@@ -17,12 +17,21 @@ class SymptomEvidenceRepository {
     record Document(String name, String content, String sourceName, String sourceUrl) {}
 
     Optional<Document> findDocument(long productId, String field) {
+        return findDocument(productId, field, true);
+    }
+
+    // 증상 추천은 일반약으로 한정한다. 사진에서 사용자가 선택한 품목은 전문약도 공식 원문을 조회한다.
+    Optional<Document> findSelectedDocument(long productId, String field) {
+        return findDocument(productId, field, false);
+    }
+
+    private Optional<Document> findDocument(long productId, String field, boolean otcOnly) {
         return jdbc.query("""
                 SELECT product_name, content, source_name, source_url
                 FROM drug_evidence_documents
-                WHERE product_id = ? AND field_name = ? AND is_otc = 1
+                WHERE product_id = ? AND field_name = ? AND (? = FALSE OR is_otc = 1)
                 """, (rs, row) -> new Document(rs.getString("product_name"), rs.getString("content"),
-                rs.getString("source_name"), rs.getString("source_url")), productId, field).stream().findFirst();
+                rs.getString("source_name"), rs.getString("source_url")), productId, field, otcOnly).stream().findFirst();
     }
 
     List<ConsultationCard> findCandidates(String terms) {

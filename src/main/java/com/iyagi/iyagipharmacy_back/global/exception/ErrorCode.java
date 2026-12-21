@@ -4,6 +4,8 @@ import org.springframework.http.HttpStatus;
 
 /** 클라이언트에 전달할 오류 코드, HTTP 상태, 안내 문구를 관리한다. */
 public enum ErrorCode {
+    // 발급 기록이 없는 파일 ID에 사용한다. 다른 사용자의 파일은 FORBIDDEN으로 구분한다.
+    PHOTO_NOT_FOUND(HttpStatus.NOT_FOUND, "PHOTO_NOT_FOUND", "상담 사진을 찾을 수 없습니다."),
     PAYMENT_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, "PAYMENT_UNAVAILABLE", "결제 서비스에 연결할 수 없습니다."),
     PAYMENT_VERIFICATION_FAILED(HttpStatus.CONFLICT, "PAYMENT_VERIFICATION_FAILED", "결제 승인 정보를 확인할 수 없습니다."),
     PAYMENT_ATTEMPT_NOT_FOUND(HttpStatus.NOT_FOUND, "PAYMENT_ATTEMPT_NOT_FOUND", "결제 시도를 찾을 수 없습니다."),

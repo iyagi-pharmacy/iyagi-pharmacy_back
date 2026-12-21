@@ -17,7 +17,8 @@ public record ConversationDetailResponse(
             String text,
             OffsetDateTime createdAt,
             List<Attachment> attachments,
-            String replyErrorCode
+            String replyErrorCode,
+            Long selectedProductId
     ) {}
 
     // 이전 상담에서는 첨부 파일명만 표시한다.
@@ -34,6 +35,10 @@ public record ConversationDetailResponse(
             Long productId,
             String precautions,
             String directions,
-            String adverseEffects
+            String adverseEffects,
+            String name,
+            String type,
+            List<ConsultationCard.Clue> matchedClues,
+            List<ConsultationCard.Source> sources
     ) {}
 }

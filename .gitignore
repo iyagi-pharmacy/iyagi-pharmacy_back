@@ -38,3 +38,7 @@ build/
 .env
 .env.*
 !.env.example
+
+# 로컬 상담 사진 OCR 환경과 모델
+/.venv-photo/
+/scripts/**/__pycache__/

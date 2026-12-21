@@ -34,6 +34,7 @@ class SymptomModel {
                 증상이 불명확하거나 개인별 안전 판단에 필요한 정보가 부족하면 CLARIFY다.
                 이전 후보에 대한 질문은 FOLLOW_UP이다. reference에 후보 목록을 제시한 ASSISTANT의
                 messageId, 그 목록의 1부터 시작하는 position, 요청한 공식 항목 field를 넣는다.
+                이력에 사용자가 선택한 품목이 하나 있으면 이 약이라는 표현은 그 품목을 의미한다.
                 순번만 말하면 가장 최근 후보 목록을 기준으로 한다. 대상을 특정할 수 없거나 항목이
                 불명확하면 FOLLOW_UP에서 reference를 null로 둔다. 없는 후보를 추측하지 마라.
                 FOLLOW_UP 외에는 reference가 null이다. 현재 질문의 긴급성 판단이 항상 먼저다.

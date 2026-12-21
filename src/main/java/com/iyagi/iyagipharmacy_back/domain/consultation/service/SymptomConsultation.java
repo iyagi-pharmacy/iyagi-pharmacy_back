@@ -26,11 +26,33 @@ public class SymptomConsultation {
     public Reply answer(String question, List<ConversationTurn> history) {
         var plan = model.plan(question, history);
         return switch (plan.route()) {
-            case URGENT -> Reply.text("응급 평가가 필요할 수 있어요. 즉시 가까운 응급실이나 지역 응급서비스에 도움을 요청하세요.");
+            case URGENT -> urgent();
             case CLARIFY -> Reply.text("가장 불편한 증상은 무엇인가요? 언제 시작됐고 어느 정도로 불편한지 알려주세요.");
             case SEARCH -> search(question, plan.terms(), history);
             case FOLLOW_UP -> followUp(plan.reference(), history);
         };
+    }
+
+    Reply answerSelected(String question, PhotoSelection.Selected selected) {
+        // 모델은 질문의 의도와 공식 문서 항목만 선택한다. 조회하는 품목은 접수 시 검증된 ID로 고정한다.
+        var candidate = new ConversationTurn.Candidate(selected.productId(), selected.name());
+        var turn = new ConversationTurn(selected.resultMessageId(), "ASSISTANT", "사용자가 선택한 품목", List.of(candidate));
+        var plan = model.plan(question, List.of(turn));
+        if (plan.route() == SymptomModel.Route.URGENT) return urgent();
+        if (plan.route() != SymptomModel.Route.FOLLOW_UP || plan.reference() == null
+                || plan.reference().field() == null) {
+            return Reply.text("선택한 품목의 효능, 용법, 주의사항, 부작용, 상호작용 중 어떤 정보가 궁금하신가요?");
+        }
+        return officialAnswer(repository.findSelectedDocument(selected.productId(), plan.reference().field().name()));
+    }
+
+    private Reply urgent() {
+        return Reply.text("응급 평가가 필요할 수 있어요. 즉시 가까운 응급실이나 지역 응급서비스에 도움을 요청하세요.");
+    }
+
+    private Reply officialAnswer(java.util.Optional<SymptomEvidenceRepository.Document> document) {
+        return document.map(doc -> Reply.text(doc.name() + "\n" + doc.content() + "\n출처: " + doc.sourceName() + " " + doc.sourceUrl()))
+                .orElseGet(() -> Reply.text("해당 품목에서 요청하신 항목의 공식 자료를 찾지 못했어요."));
     }
 
     private Reply followUp(SymptomModel.Reference ref, List<ConversationTurn> history) {
@@ -50,9 +72,7 @@ public class SymptomConsultation {
                 return Reply.text("이전 카드에 품목 식별자가 없어 공식 정보를 확인하기 어려워요. 품목을 다시 검색해 주세요.");
             }
             // 카드 스냅샷은 참조 대상을 고르는 데만 사용하고, 답변은 현재 공식 문서로 구성한다.
-            return repository.findDocument(productId, ref.field().name())
-                    .map(doc -> Reply.text(doc.name() + "\n" + doc.content() + "\n출처: " + doc.sourceName() + " " + doc.sourceUrl()))
-                    .orElseGet(() -> Reply.text("해당 품목에서 요청하신 항목의 공식 자료를 찾지 못했어요."));
+            return officialAnswer(repository.findDocument(productId, ref.field().name()));
         }
         return clarify;
     }

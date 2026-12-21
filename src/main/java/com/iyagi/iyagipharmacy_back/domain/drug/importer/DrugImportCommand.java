@@ -14,16 +14,22 @@ import org.springframework.web.util.UriComponentsBuilder;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
-/** 내려받은 식약처 JSON 두 파일을 한 트랜잭션으로 적재하는 명령이다. */
+/** 내려받은 식약처 JSON 파일을 한 트랜잭션으로 적재하는 명령이다. */
 public final class DrugImportCommand {
     private DrugImportCommand() {}
 
     public static void run(String[] args) {
         if (args.length != 3) {
-            throw new IllegalArgumentException("--import-drugs <e약은요.json> <품목허가상세.json>");
+            throw new IllegalArgumentException("--import-drugs <e약은요.json> <품목허가상세.json> 또는 --import-drugs --pills-only <낱알전체.json>");
         }
         var db = new DriverManagerDataSource(System.getenv("DB_URL"), System.getenv("DB_USERNAME"),
                 System.getenv("DB_PASSWORD"));
+        if ("--pills-only".equals(args[1])) {
+            var pills = readItems(new File(args[2]), "ITEM_SEQ");
+            int matched = importPills(db, pills);
+            System.out.printf("낱알식별 %d개 연결, 미등록 품목 %d개%n", matched, pills.size() - matched);
+            return;
+        }
         var easy = readItems(new File(args[1]), "itemSeq");
         var permits = readItems(new File(args[2]), "ITEM_SEQ");
         int count = importItems(db, easy, permits);
@@ -62,6 +68,57 @@ public final class DrugImportCommand {
         }
         return rows;
     }
+
+    // 전체 수집본에서 사라진 품목은 식별 대상에서 제외하되 허가 정보와 품목 ID는 유지한다.
+    static int importPills(javax.sql.DataSource db, Map<String, JsonNode> pills) {
+        if (pills.isEmpty()) {
+            throw new IllegalArgumentException("낱알식별 자료가 비어 있습니다.");
+        }
+        var jdbc = new NamedParameterJdbcTemplate(db);
+        return new TransactionTemplate(new DataSourceTransactionManager(db)).execute(status -> {
+            jdbc.update("""
+                    UPDATE drug_products SET pill_identified=FALSE, imprint_front=NULL, imprint_back=NULL,
+                        pill_shape=NULL, pill_color1=NULL, pill_color2=NULL, line_front=NULL, line_back=NULL
+                    WHERE pill_identified=TRUE
+                    """, Map.of());
+            var batch = new java.util.ArrayList<MapSqlParameterSource>(500);
+            for (var entry : pills.entrySet()) {
+                var row = entry.getValue();
+                if (text(row, "DRUG_SHAPE") == null && text(row, "PRINT_FRONT") == null
+                        && text(row, "PRINT_BACK") == null && text(row, "COLOR_CLASS1") == null
+                        && text(row, "COLOR_CLASS2") == null) {
+                    throw new IllegalArgumentException("낱알 식별 단서가 없습니다. 품목 코드 " + entry.getKey());
+                }
+                batch.add(new MapSqlParameterSource("code", entry.getKey())
+                        .addValue("front", text(row, "PRINT_FRONT")).addValue("back", text(row, "PRINT_BACK"))
+                        .addValue("shape", text(row, "DRUG_SHAPE"))
+                        .addValue("color1", text(row, "COLOR_CLASS1")).addValue("color2", text(row, "COLOR_CLASS2"))
+                        .addValue("lineFront", text(row, "LINE_FRONT")).addValue("lineBack", text(row, "LINE_BACK"))
+                        .addValue("image", text(row, "ITEM_IMAGE")).addValue("form", text(row, "FORM_CODE_NAME")));
+                if (batch.size() == 500) {
+                    jdbc.batchUpdate(UPDATE_PILL, batch.toArray(MapSqlParameterSource[]::new));
+                    batch.clear();
+                }
+            }
+            if (!batch.isEmpty()) {
+                jdbc.batchUpdate(UPDATE_PILL, batch.toArray(MapSqlParameterSource[]::new));
+            }
+            int matched = jdbc.getJdbcTemplate().queryForObject(
+                    "SELECT COUNT(*) FROM drug_products WHERE pill_identified = TRUE", Integer.class);
+            if (matched == 0) {
+                throw new IllegalArgumentException("연결할 품목이 없습니다. 허가 자료와 품목 코드를 확인하세요.");
+            }
+            return matched;
+        });
+    }
+
+    private static final String UPDATE_PILL = """
+            UPDATE drug_products SET pill_identified = TRUE, imprint_front = :front, imprint_back = :back,
+                pill_shape = :shape, pill_color1 = :color1, pill_color2 = :color2,
+                line_front = :lineFront, line_back = :lineBack, pill_image_url = COALESCE(:image, pill_image_url),
+                dosage_form = COALESCE(:form, dosage_form)
+            WHERE item_code = :code
+            """;
 
     static int importItems(javax.sql.DataSource db, Map<String, JsonNode> easy, Map<String, JsonNode> permits) {
         var codes = new java.util.TreeSet<>(easy.keySet());
