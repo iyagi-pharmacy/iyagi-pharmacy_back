@@ -94,7 +94,8 @@ public final class DrugImportCommand {
                 .addValue("indications", label(text(easy, "efcyQesitm"), permit, "EE_DOC_DATA"))
                 .addValue("directions", label(text(easy, "useMethodQesitm"), permit, "UD_DOC_DATA"))
                 .addValue("precautions", label(warnings.isEmpty() ? null : warnings, permit, "NB_DOC_DATA"))
-                // 상세 API는 기존 통합 주의사항을 사용하고, 검색 문서는 원문의 상호작용 항목을 따로 식별한다.
+                // 허가 자료만 갱신하면 상호작용을 보존하고, e약은요 경고가 갱신되면 삭제도 반영한다.
+                .addValue("hasEasyRow", easy != null)
                 .addValue("interactions", text(easy, "intrcQesitm"))
                 .addValue("adverseEffects", text(easy, "seQesitm"))
                 .addValue("image", text(easy, "itemImage"))
@@ -123,7 +124,7 @@ public final class DrugImportCommand {
             ON DUPLICATE KEY UPDATE name = :name, source_url = :source,
                 category = COALESCE(:category, category), manufacturer = COALESCE(:manufacturer, manufacturer),
                 indications = COALESCE(:indications, indications), directions = COALESCE(:directions, directions),
-                interactions = CASE WHEN :precautions IS NULL THEN interactions ELSE :interactions END,
+                interactions = CASE WHEN :hasEasyRow AND :precautions IS NOT NULL THEN :interactions ELSE interactions END,
                 precautions = COALESCE(:precautions, precautions), adverse_effects = COALESCE(:adverseEffects, adverse_effects),
                 pill_image_url = COALESCE(:image, pill_image_url), shelf_life_text = COALESCE(:shelfLife, shelf_life_text)
             """;

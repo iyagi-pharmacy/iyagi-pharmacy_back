@@ -40,6 +40,15 @@ class DrugImportTests {
         assertThat(jdbc.queryForObject("select interactions from drug_products", String.class)).isEqualTo("상호작용 원문");
         Long id = jdbc.queryForObject("select id from drug_products", Long.class);
 
+        // 허가 자료만 다시 받아도 e약은요에서 가져온 상호작용은 유지해야 한다.
+        Files.writeString(permitFile, """
+                [{"ITEM_SEQ":"001","ITEM_NAME":"허가명","NB_DOC_DATA":"<DOC><PARAGRAPH>허가 주의사항</PARAGRAPH></DOC>"}]
+                """);
+        DrugImportCommand.importItems(db, Map.of(), DrugImportCommand.readItems(permitFile.toFile(), "ITEM_SEQ"));
+        var updated = jdbc.queryForMap("select precautions, interactions from drug_products where id = ?", id);
+        assertThat(updated.get("precautions")).isEqualTo("허가 주의사항");
+        assertThat(updated.get("interactions")).isEqualTo("상호작용 원문");
+
         Files.writeString(easyFile, """
                 [{"itemSeq":"001","itemName":"예시","efcyQesitm":"  ","atpnQesitm":"갱신된 주의"}]
                 """);
