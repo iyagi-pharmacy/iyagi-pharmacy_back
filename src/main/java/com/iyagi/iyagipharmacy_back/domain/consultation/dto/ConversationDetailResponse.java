@@ -12,6 +12,7 @@ public record ConversationDetailResponse(
 ) {
     public record Message(
             long messageId,
+            Long jobId,
             String role,
             String text,
             OffsetDateTime createdAt,

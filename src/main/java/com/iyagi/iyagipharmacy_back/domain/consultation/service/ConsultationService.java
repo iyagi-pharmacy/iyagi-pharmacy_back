@@ -165,7 +165,7 @@ public class ConsultationService {
                         .toList();
 
                 messages.add(new ConversationDetailResponse.Message(
-                        entry.messageId(), entry.role(), entry.text(),
+                        entry.messageId(), entry.jobId(), entry.role(), entry.text(),
                         entry.createdAt(), displayAttachments
                 ));
 
@@ -195,6 +195,7 @@ public class ConsultationService {
     @JsonIgnoreProperties(ignoreUnknown = true)
     private record StoredMessage(
             long messageId,
+            Long jobId,
             String role,
             String text,
             OffsetDateTime createdAt,
@@ -315,7 +316,7 @@ public class ConsultationService {
         // 현재 트랜잭션에 질문 접수 이벤트를 등록한다.
         // 실제 SSE 전송은 이 메서드의 DB 변경이 커밋된 뒤 시작한다.
         eventPublisher.publishEvent(
-                new ConsultationReplyWorker.MessageAccepted(conversationId, jobId)
+                new ConsultationReplyWorker.MessageAccepted(conversationId, jobId, request.text())
         );
 
         return new ConsultationMessageResponse(jobId, message);

@@ -54,6 +54,10 @@ public class DrugProduct {
     @Column(name = "precautions", columnDefinition = "MEDIUMTEXT")
     private String precautions;
 
+    // e약은요의 상호작용 원문을 증상 상담의 검색 항목으로 구분한다.
+    @Column(name = "interactions", columnDefinition = "MEDIUMTEXT")
+    private String interactions;
+
     @Column(name = "adverse_effects", columnDefinition = "TEXT")
     private String adverseEffects;
 

@@ -2,6 +2,9 @@ package com.iyagi.iyagipharmacy_back.domain.consultation.controller;
 
 import com.iyagi.iyagipharmacy_back.domain.consultation.service.ConsultationService;
 
+import com.iyagi.iyagipharmacy_back.domain.consultation.service.SymptomConsultation;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import static org.mockito.Mockito.when;
 import java.time.Duration;
 import java.util.ArrayList;
 
@@ -54,6 +57,7 @@ class ConsultationApiTests {
     @Autowired JdbcTemplate jdbc;
     @Autowired ObjectMapper objectMapper;
     @Autowired ConsultationService consultationService;
+    @MockitoBean SymptomConsultation symptoms;
 
     @BeforeEach
     void prepareConversationTable() {
@@ -523,6 +527,10 @@ class ConsultationApiTests {
         long conversationId = createConversation(owner);
         String roomUrl = "/api/v1/ai/conversations/" + conversationId;
 
+        String expectedReply = "증상이 언제 시작됐나요?";
+        when(symptoms.answer("저장된 답변을 다시 보고 싶어요."))
+                .thenReturn(SymptomConsultation.Reply.text(expectedReply));
+
         // 실제 사용자와 같은 경로로 질문을 보낸다. 202는 질문 접수가 끝났다는 뜻이다.
         mvc.perform(post(roomUrl + "/messages")
                         .cookie(owner)
@@ -537,7 +545,6 @@ class ConsultationApiTests {
                             """))
                 .andExpect(status().isAccepted());
 
-        String expectedReply = "질문을 받았어요. 상담 답변 전송을 확인하는 테스트 메시지예요.";
 
         // 답변은 별도 스레드에서 저장하므로, 최대 5초 동안 상세 API를 다시 조회한다.
         // 기대한 답변이 보이면 5초를 채우지 않고 바로 통과한다.
@@ -547,6 +554,8 @@ class ConsultationApiTests {
                     .andExpect(jsonPath("$.messages.length()").value(2))
                     .andExpect(jsonPath("$.messages[0].role").value("USER"))
                     .andExpect(jsonPath("$.messages[1].role").value("ASSISTANT"))
+                    .andExpect(jsonPath("$.messages[0].jobId").value(1))
+                    .andExpect(jsonPath("$.messages[1].jobId").value(1))
                     .andExpect(jsonPath("$.messages[1].text").value(expectedReply));
         });
     }

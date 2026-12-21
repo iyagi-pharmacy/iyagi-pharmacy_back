@@ -3,6 +3,7 @@ package com.iyagi.iyagipharmacy_back.domain.consultation.service;
 import com.iyagi.iyagipharmacy_back.domain.consultation.controller.ConsultationEventsStreams;
 
 import java.util.Map;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.dao.DataAccessResourceFailureException;
 
@@ -12,6 +13,13 @@ import static org.mockito.Mockito.*;
 
 class ConsultationReplyWorkerTests {
 
+    private final SymptomConsultation symptoms = mock(SymptomConsultation.class);
+
+    @BeforeEach
+    void prepareAnswer() {
+        when(symptoms.answer("질문")).thenReturn(SymptomConsultation.Reply.text("답변"));
+    }
+
     // 같은 작업을 두 번 처리해도 처음 저장한 시점에만 done을 보내는지 확인한다.
     @Test
     void sendsDoneOnlyAfterFirstSave() {
@@ -19,8 +27,8 @@ class ConsultationReplyWorkerTests {
         var service = mock(ConsultationService.class);
 
         // 테스트에서는 작업을 즉시 실행해 스레드 대기 없이 전송 횟수를 확인한다.
-        var worker = new ConsultationReplyWorker(streams, Runnable::run, service);
-        var event = new ConsultationReplyWorker.MessageAccepted(7L, 3L);
+        var worker = new ConsultationReplyWorker(streams, Runnable::run, service, symptoms);
+        var event = new ConsultationReplyWorker.MessageAccepted(7L, 3L, "질문");
         var doneData = Map.of("jobId", 3L);
 
         // 같은 방·같은 질문에 대해 첫 저장은 성공하고 재시도는 중복으로 처리한다.
@@ -42,8 +50,8 @@ class ConsultationReplyWorkerTests {
     void sendsErrorWithoutDoneWhenFinalSaveFails() {
         var streams = mock(ConsultationEventsStreams.class);
         var service = mock(ConsultationService.class);
-        var worker = new ConsultationReplyWorker(streams, Runnable::run, service);
-        var event = new ConsultationReplyWorker.MessageAccepted(7L, 3L);
+        var worker = new ConsultationReplyWorker(streams, Runnable::run, service, symptoms);
+        var event = new ConsultationReplyWorker.MessageAccepted(7L, 3L, "질문");
 
         // DB를 실제로 중단하지 않고, 최종 답변을 저장하는 시점에만 실패를 재현한다.
         when(service.saveFinalReply(eq(7L), eq(3L), anyString()))
@@ -69,8 +77,8 @@ class ConsultationReplyWorkerTests {
     void doesNotSendDoneWhenFailedJobIsDeliveredAgain() {
         var streams = mock(ConsultationEventsStreams.class);
         var service = mock(ConsultationService.class);
-        var worker = new ConsultationReplyWorker(streams, Runnable::run, service);
-        var event = new ConsultationReplyWorker.MessageAccepted(7L, 3L);
+        var worker = new ConsultationReplyWorker(streams, Runnable::run, service, symptoms);
+        var event = new ConsultationReplyWorker.MessageAccepted(7L, 3L, "질문");
 
         // 첫 저장은 실패한다. 워커가 다시 저장을 시도한다면 이번에는 성공하도록 설정한다.
         when(service.saveFinalReply(eq(7L), eq(3L), anyString()))
@@ -97,8 +105,8 @@ class ConsultationReplyWorkerTests {
     void sendsOnlyErrorWhenStartingReplyFails() {
         var streams = mock(ConsultationEventsStreams.class);
         var service = mock(ConsultationService.class);
-        var worker = new ConsultationReplyWorker(streams, Runnable::run, service);
-        var event = new ConsultationReplyWorker.MessageAccepted(7L, 3L);
+        var worker = new ConsultationReplyWorker(streams, Runnable::run, service, symptoms);
+        var event = new ConsultationReplyWorker.MessageAccepted(7L, 3L, "질문");
 
         when(service.tryStartReply(7L, 3L))
                 .thenThrow(new DataAccessResourceFailureException("작업 시작 확인 실패"));
