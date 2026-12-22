@@ -27,7 +27,7 @@ public class UserMedicationService {
                 SELECT m.id, m.profile_id, m.drug_id, m.entered_name, d.name AS drug_name,
                        m.started_on, m.ended_on, m.prescribed_days, m.expires_on, m.status
                 FROM user_medications m LEFT JOIN drug_products d ON d.id = m.drug_id
-                WHERE m.profile_id = :profileId
+                WHERE m.profile_id = :profileId AND m.status <> 'DELETED'
                 ORDER BY m.id DESC
                 """).param("profileId", profileId)
                 .query((rs, row) -> new Medication(rs.getLong("id"), rs.getLong("profile_id"),
@@ -63,6 +63,22 @@ public class UserMedicationService {
                 .param("expiresOn", expiresOn).update(key, "id");
         return new Medication(key.getKey().longValue(), profileId, drugId, manualName, drugName,
                 startedOn, endedOn, prescribedDays, expiresOn, "ACTIVE");
+    }
+
+    @Transactional
+    public void delete(User owner, long medicationId) {
+        String status = jdbc.sql("""
+                SELECT m.status
+                FROM user_medications m JOIN medication_profiles p ON p.id = m.profile_id
+                WHERE m.id = :medicationId AND p.owner_user_id = :ownerId
+                FOR UPDATE
+                """).param("medicationId", medicationId).param("ownerId", owner.getId())
+                .query(String.class).optional()
+                .orElseThrow(() -> new BusinessException(ErrorCode.MEDICATION_NOT_FOUND));
+        if (!"DELETED".equals(status)) {
+            jdbc.sql("UPDATE user_medications SET status = 'DELETED' WHERE id = :medicationId")
+                    .param("medicationId", medicationId).update();
+        }
     }
 
     public record Medication(long medicationId, long profileId, Long drugId, String enteredName, String drugName,

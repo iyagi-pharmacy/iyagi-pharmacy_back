@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.nullValue;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.authentication;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -46,6 +47,7 @@ class MedicationProfileTests {
     @Autowired JdbcTemplate jdbc;
     @Autowired UserRepository users;
     @Autowired MedicationProfileService profiles;
+    @Autowired UserMedicationService medications;
 
     @BeforeEach
     void createProfileTable() {
@@ -209,6 +211,34 @@ class MedicationProfileTests {
                 .andExpect(jsonPath("$.code").value("DRUG_PRODUCT_NOT_FOUND"));
         mvc.perform(get(path, profileId).with(ownerAuth)).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.length()").value(0));
+    }
+
+    @Test
+    void onlyOwnerCanDeleteMedicationAndRepeatedDeletionKeepsItHidden() throws Exception {
+        User owner = user("내 이름");
+        var ownerAuth = auth(owner, User.Role.CONSUMER);
+        var otherAuth = auth(user("다른 회원"), User.Role.CONSUMER);
+        long familyId = profiles.addFamily(owner, "가족", MedicationProfileService.FamilyRelationship.PARENT).profileId();
+        LocalDate startedOn = LocalDate.of(2026, 12, 22);
+        long medicationId = medications.register(owner, familyId, null, "삭제할 약", startedOn,
+                null, null, null).medicationId();
+        long otherMedicationId = medications.register(owner, familyId, null, "유지할 약", startedOn,
+                null, null, null).medicationId();
+        String path = "/api/medications/{medicationId}";
+
+        mvc.perform(delete(path, medicationId).with(csrf())).andExpect(status().isUnauthorized());
+        mvc.perform(delete(path, medicationId).with(otherAuth).with(csrf()))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value("MEDICATION_NOT_FOUND"));
+        assertThat(medications.list(owner, familyId)).hasSize(2);
+        mvc.perform(delete(path, medicationId).with(ownerAuth).with(csrf())).andExpect(status().isNoContent());
+        mvc.perform(delete(path, medicationId).with(ownerAuth).with(csrf())).andExpect(status().isNoContent());
+        assertThat(jdbc.queryForObject("SELECT status FROM user_medications WHERE id = ?", String.class, medicationId))
+                .isEqualTo("DELETED");
+        mvc.perform(get(PROFILES + "/{profileId}/medications", familyId).with(ownerAuth))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(1))
+                .andExpect(jsonPath("$.data[0].medicationId").value(otherMedicationId));
     }
 
     private User user(String fullName) {

@@ -43,6 +43,7 @@ public enum ErrorCode {
     SESSION_EXPIRED(HttpStatus.UNAUTHORIZED, "SESSION_EXPIRED", "로그인이 만료되었습니다."),
     FORBIDDEN(HttpStatus.FORBIDDEN, "FORBIDDEN", "접근 권한이 없습니다."),
     CONVERSATION_NOT_FOUND(HttpStatus.NOT_FOUND, "CONVERSATION_NOT_FOUND", "상담방을 찾을 수 없습니다."),
+    MEDICATION_NOT_FOUND(HttpStatus.NOT_FOUND, "MEDICATION_NOT_FOUND", "복용약을 찾을 수 없습니다."),
     MEDICATION_PROFILE_NOT_FOUND(HttpStatus.NOT_FOUND, "MEDICATION_PROFILE_NOT_FOUND", "복약 대상을 찾을 수 없습니다."),
     DRUG_PRODUCT_NOT_FOUND(HttpStatus.NOT_FOUND, "DRUG_PRODUCT_NOT_FOUND", "의약품을 찾을 수 없습니다."),
     PHARMACY_NOT_FOUND(HttpStatus.NOT_FOUND, "PHARMACY_NOT_FOUND", "약국을 찾을 수 없습니다."),
