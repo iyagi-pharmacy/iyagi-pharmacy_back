@@ -31,11 +31,14 @@ public class UserMedicationService {
     private final JdbcClient jdbc;
     private final MedicationProfileService profiles;
     private final FileStorageService storage;
+    private final MedicationReminderService reminders;
 
-    public UserMedicationService(JdbcClient jdbc, MedicationProfileService profiles, FileStorageService storage) {
+    public UserMedicationService(JdbcClient jdbc, MedicationProfileService profiles, FileStorageService storage,
+            MedicationReminderService reminders) {
         this.jdbc = jdbc;
         this.profiles = profiles;
         this.storage = storage;
+        this.reminders = reminders;
     }
 
     @Transactional(readOnly = true)
@@ -89,12 +92,13 @@ public class UserMedicationService {
     public Medication update(User owner, long medicationId, Long drugId, String enteredName, LocalDate startedOn,
             LocalDate endedOn, Integer prescribedDays, LocalDate expiresOn, MultipartFile image, boolean removeImage) {
         var current = jdbc.sql("""
-                SELECT m.image_storage_key
+                SELECT m.image_storage_key, m.started_on, m.ended_on
                 FROM user_medications m JOIN medication_profiles p ON p.id = m.profile_id
                 WHERE m.id = :medicationId AND p.owner_user_id = :ownerId AND m.status <> 'DELETED'
                 FOR UPDATE
                 """).param("medicationId", medicationId).param("ownerId", owner.getId())
-                .query((rs, row) -> new CurrentImage(rs.getString("image_storage_key"))).optional()
+                .query((rs, row) -> new CurrentMedication(rs.getString("image_storage_key"),
+                        rs.getObject("started_on", LocalDate.class), rs.getObject("ended_on", LocalDate.class))).optional()
                 .orElseThrow(() -> new BusinessException(ErrorCode.MEDICATION_NOT_FOUND));
         if (removeImage && image != null) {
             throw new BusinessException(ErrorCode.INVALID_MEDICATION_IMAGE);
@@ -119,6 +123,9 @@ public class UserMedicationService {
                 .param("expiresOn", expiresOn).param("imageKey", imageKey).update();
         if (current.key() != null && !Objects.equals(current.key(), imageKey)) {
             removeImageAfterCommit(current.key());
+        }
+        if (!startedOn.equals(current.startedOn()) || !Objects.equals(endedOn, current.endedOn())) {
+            reminders.rescheduleForMedication(medicationId, startedOn, endedOn);
         }
         return detail(owner, medicationId);
     }
@@ -149,7 +156,7 @@ public class UserMedicationService {
         });
     }
 
-    private record CurrentImage(String key) { }
+    private record CurrentMedication(String key, LocalDate startedOn, LocalDate endedOn) { }
 
     public ImageFile image(User owner, long medicationId) {
         String key = jdbc.sql("""
@@ -203,6 +210,10 @@ public class UserMedicationService {
         if (!"DELETED".equals(status)) {
             jdbc.sql("UPDATE user_medications SET status = 'DELETED' WHERE id = :medicationId")
                     .param("medicationId", medicationId).update();
+            jdbc.sql("""
+                    UPDATE medication_reminders SET is_active = FALSE, next_fire_at = NULL
+                    WHERE medication_id = :medicationId
+                    """).param("medicationId", medicationId).update();
         }
     }
 

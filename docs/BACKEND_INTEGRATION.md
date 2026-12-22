@@ -406,7 +406,7 @@ PATCH  /api/reminders/{reminderId}
 
 복용약 상세 GET과 수정 PUT은 목록 항목과 같은 필드를 `data`에 반환한다. PUT에서는 기존 복약 대상을 유지한다. JSON 요청은 기존 사진을 유지하고, 멀티파트의 `image` 파일은 사진을 교체한다. 요청의 `removeImage: true`로 사진을 삭제할 수 있으며, 파일과 삭제 요청을 함께 보내면 `400 INVALID_MEDICATION_IMAGE`를 반환한다.
 
-요일은 프론트의 배열 또는 서버의 `weekdays_mask` 중 하나로 계약을 확정한다. 시간대와 현지 시각을 함께 저장하고 `next_trigger_at`은 서버에서 계산한다.
+복약 알림 등록은 `localTime`(`HH:mm`)과 `weekdays`(월요일 1~일요일 7 배열)를 받는다. `timeZone`을 생략하면 `Asia/Seoul`을 사용한다. 알림 종류는 `DOSE`이며 시각마다 한 건 등록한다. 기존 복약 기간 안에서 다음 시각을 계산해 등록 시 `next_fire_at`에 UTC로 저장한다. 등록·조회 응답의 `nextTriggerAt`은 현재 시각과 복용 기간을 기준으로 계산한 ISO 8601 UTC 시각이며, 남은 일정이 없으면 `null`이다. 삭제된 복용약의 알림은 비활성화한다. 이 API의 범위는 일정 등록·조회다.
 
 ### 공식 약 정보·AI
 
