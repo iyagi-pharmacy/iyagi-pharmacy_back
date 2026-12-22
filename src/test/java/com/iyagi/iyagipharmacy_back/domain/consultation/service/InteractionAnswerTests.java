@@ -1,0 +1,57 @@
+package com.iyagi.iyagipharmacy_back.domain.consultation.service;
+
+import com.iyagi.iyagipharmacy_back.domain.consultation.service.InteractionEvidence.Ingredient;
+import com.iyagi.iyagipharmacy_back.domain.consultation.service.InteractionEvidence.Product;
+import com.iyagi.iyagipharmacy_back.domain.consultation.service.SymptomModel.Citation;
+import com.iyagi.iyagipharmacy_back.domain.consultation.service.SymptomModel.Excerpt;
+import com.iyagi.iyagipharmacy_back.domain.consultation.service.SymptomModel.Field;
+import com.iyagi.iyagipharmacy_back.domain.consultation.service.SymptomModel.InteractionPlan;
+import com.iyagi.iyagipharmacy_back.domain.consultation.service.SymptomModel.InteractionTopic;
+import com.iyagi.iyagipharmacy_back.domain.drug.dto.InteractionResult;
+import java.time.LocalDate;
+import java.util.List;
+import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+class InteractionAnswerTests {
+    private final Ingredient shared = new Ingredient("M1", "성분가", null, null, null, "공식 URL");
+    private final Product first = new Product(11, "품목가", "제조사", "공식 URL", List.of(shared), List.of(
+            new Excerpt(1, Field.interactions, "성분가 관련 주의 원문"),
+            new Excerpt(2, Field.directions, "복용 지시"),
+            new Excerpt(3, Field.precautions, "별개 주의 원문")));
+    private final Product second = new Product(22, "품목나", "제조사", "공식 URL", List.of(shared),
+            List.of(new Excerpt(1, Field.effects, "효능 원문")));
+    private final InteractionResult result = new InteractionResult(InteractionResult.Result.NO_RULE_FOUND,
+            "조회 범위 내 규칙 없음", List.of(new InteractionResult.Source("식약처", "출처 URL")), LocalDate.of(2026,12,22));
+    private final InteractionAnswer answer = new InteractionAnswer(List.of(first, second), result);
+
+    @Test
+    void separatesLabelEvidenceFromDurAndRejectsFabricatedOrMisattributedText() {
+        String text = answer.render(new InteractionPlan(InteractionTopic.OVERVIEW,
+                List.of(new Citation(1, 1, "성분가 관련 주의 원문"))));
+        assertThat(text).contains("안전하다는 뜻은 아닙니다", "품목가 허가사항", "성분가 관련 주의 원문")
+                .doesNotContain("출처 URL", "복용 지시");
+        for (var invalid : List.of(new Citation(1, 1, "같이 먹어도 안전합니다"),
+                new Citation(2, 1, "성분가 관련 주의 원문"), new Citation(1, 2, "복용 지시"),
+                new Citation(1, 3, "별개 주의 원문"), new Citation(3, 1, "효능 원문"))) {
+            assertThat(answer.render(new InteractionPlan(InteractionTopic.OVERVIEW, List.of(invalid))))
+                    .isEqualTo(answer.render(null)).doesNotContain(invalid.quote());
+        }
+    }
+
+    @Test
+    void answersFromOfficialCodesAndNeverGuessesUnknownAmountsOrIntervals() {
+        assertThat(answer.render(new InteractionPlan(InteractionTopic.DUPLICATION, List.of())))
+                .contains("공통", "성분가");
+        assertThat(answer.render(new InteractionPlan(InteractionTopic.INGREDIENTS, List.of())))
+                .contains("함량 미확인");
+        assertThat(answer.render(new InteractionPlan(InteractionTopic.INTERVAL, List.of())))
+                .contains("간격을 정할 수 없어요").doesNotContain("복용 지시");
+        assertThat(answer.render(new InteractionPlan(InteractionTopic.SOURCE, List.of())))
+                .contains("2026-12-22", "출처 URL");
+        var missing = new InteractionAnswer(List.of(), InteractionResult.undetermined());
+        assertThat(missing.render(new InteractionPlan(InteractionTopic.DUPLICATION, List.of())))
+                .contains("판단할 수 없습니다", "약사").doesNotContain("성분가");
+    }
+}

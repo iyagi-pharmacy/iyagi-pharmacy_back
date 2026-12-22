@@ -5,11 +5,14 @@ import com.iyagi.iyagipharmacy_back.domain.drug.dto.InteractionResult;
 import com.iyagi.iyagipharmacy_back.domain.drug.service.InteractionService;
 import java.util.List;
 import java.util.Map;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import tools.jackson.databind.ObjectMapper;
 
 @Service
 class InteractionConsultation {
+    private static final Logger log = LoggerFactory.getLogger(InteractionConsultation.class);
     record Context(List<Long> productIds, InteractionResult result, boolean followUp) {}
 
     private final InteractionService interactions;
@@ -75,28 +78,19 @@ class InteractionConsultation {
         if (result == null) return reselect;
         // 접수 트랜잭션이 끝난 뒤 선택한 두 품목만 읽는다. DUR 판정은 저장한 시점의 값을 유지한다.
         var products = evidence.load(context.productIds());
-        String pair = products.size() == 2
-                ? "‘" + products.getFirst().name() + "’ 및 ‘" + products.getLast().name() + "’"
-                : "선택한 두 의약품";
-        String explanation = switch (result.result()) {
-            case RULE_MATCHED -> pair + "에 식약처 병용금기 규칙이 적용됩니다.\n금기 근거는 다음과 같습니다.\n" + result.reason();
-            case NO_RULE_FOUND -> pair + "에 대해 " + result.reason();
-            case UNDETERMINED -> pair + "의 DUR 자료를 확인할 수 없어 병용 여부를 판단할 수 없습니다. 약사에게 확인해 주세요.";
-        };
-        String source = result.sources().isEmpty() ? "" : "\n출처: " + result.sources().getFirst().name()
-                + " (" + result.dataAsOf() + " 기준) " + result.sources().getFirst().url();
-        var cards = List.of(ConsultationCard.interaction(context.productIds(), result));
-        if (context.followUp()) {
-            // 생성된 자유 문장을 사용하지 않고, 저장된 공식 원문과 판정만 표시한다.
-            switch (model.interactionTopic(question, context)) {
-                case RESELECT -> { return reselect; }
-                case URGENT -> { return SymptomConsultation.Reply.text("즉시 가까운 응급실이나 지역 응급서비스에 도움을 요청하세요."); }
-                case SOURCE -> {
-                    if (!source.isEmpty()) return new SymptomConsultation.Reply(List.of(pair + source), cards);
-                }
-                case EVIDENCE -> { }
-            }
+        var answer = new InteractionAnswer(products, result);
+        SymptomModel.InteractionPlan plan = null;
+        try {
+            plan = model.interactionPlan(question, answer.input(context.followUp()));
+        } catch (RuntimeException failure) {
+            // 모델 장애는 이미 완료된 서버 판정을 무효화하지 않는다. 질문과 원본 응답은 기록하지 않는다.
+            log.warn("병용 답변 구성 실패 ({})", failure.getClass().getSimpleName());
         }
-        return new SymptomConsultation.Reply(List.of(explanation + source), cards);
+        if (plan != null && plan.topic() == SymptomModel.InteractionTopic.RESELECT) return reselect;
+        if (plan != null && plan.topic() == SymptomModel.InteractionTopic.URGENT) {
+            return SymptomConsultation.Reply.text("즉시 가까운 응급실이나 지역 응급서비스에 도움을 요청하세요.");
+        }
+        var card = ConsultationCard.interaction(context.productIds(), result);
+        return new SymptomConsultation.Reply(List.of(answer.render(plan)), List.of(card));
     }
 }

@@ -23,6 +23,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 import tools.jackson.databind.JsonNode;
@@ -51,6 +52,7 @@ class InteractionConversationTests {
     @Autowired ObjectMapper mapper;
     @MockitoBean TitleModel titles;
     @MockitoBean SymptomModel model;
+    @MockitoSpyBean InteractionConsultation consultation;
     private Cookie owner;
     private String room;
 
@@ -156,7 +158,8 @@ class InteractionConversationTests {
 
     @Test
     void bindsFollowUpsToOriginalEvidenceAndChecksNewSelections() throws Exception {
-        when(model.interactionTopic(anyString(), any())).thenReturn(SymptomModel.InteractionTopic.EVIDENCE);
+        when(model.interactionPlan(anyString(), any())).thenReturn(
+                new SymptomModel.InteractionPlan(SymptomModel.InteractionTopic.EVIDENCE, List.of()));
 
         send(owner, "a", "[22,11]").andExpect(status().isAccepted()).andExpect(jsonPath("$.jobId").value(1));
         answer(1, "최초 근거");
@@ -165,6 +168,11 @@ class InteractionConversationTests {
         send(owner, "a", "[11,33]").andExpect(status().isBadRequest());
         send(owner, "b", null).andExpect(status().isAccepted());
         answer(3, "최초 근거");
+        verify(model).interactionPlan(anyString(), argThat(input -> !input.followUp()
+                && input.medicines().getFirst().name().equals("약1")
+                && input.medicines().getFirst().ingredients().getFirst().contains("성분가 0.5그램")));
+        verify(model).interactionPlan(anyString(), argThat(input -> input.followUp()
+                && input.medicines().getLast().name().equals("약2") && input.result().reason().equals("최초 근거")));
         mvc.perform(get(room).cookie(owner)).andExpect(jsonPath("$.results.length()").value(2))
                 .andExpect(jsonPath("$.results[1].reason").value("최초 근거"))
                 .andExpect(jsonPath("$.results[1].messageId").value(4));
@@ -252,11 +260,34 @@ class InteractionConversationTests {
     }
 
     @Test
+    void changesAnswerByTopicAndKeepsCardOnModelFailure() throws Exception {
+        when(model.interactionPlan(anyString(), any()))
+                .thenReturn(new SymptomModel.InteractionPlan(SymptomModel.InteractionTopic.INGREDIENTS, List.of()))
+                .thenReturn(new SymptomModel.InteractionPlan(SymptomModel.InteractionTopic.ADVERSE_EFFECTS,
+                        List.of(new SymptomModel.Citation(1, 4, "부작용 원문"))))
+                .thenThrow(new IllegalStateException("내부 오류"));
+        send(owner, "first", "[11,22]").andExpect(status().isAccepted());
+        answer(1, "성분나 25밀리그램");
+        send(owner, "second", null).andExpect(status().isAccepted());
+        answer(3, "부작용 원문");
+        var stream = subscribe();
+        send(owner, "third", null).andExpect(status().isAccepted());
+        answer(5, "최초 근거");
+        await().atMost(Duration.ofSeconds(5)).untilAsserted(() ->
+                assertThat(stream.getContentAsString(StandardCharsets.UTF_8))
+                        .contains("event:result", "RULE_MATCHED", "event:done")
+                        .doesNotContain("내부 오류", "event:error"));
+        mvc.perform(get(room).cookie(owner)).andExpect(jsonPath("$.results.length()").value(3))
+                .andExpect(jsonPath("$.results[2].reason").value("최초 근거"));
+    }
+
+    @Test
     void reportsFollowUpFailureWithoutDuplicatingTheOriginalCard() throws Exception {
         send(owner, "select", "[11,22]").andExpect(status().isAccepted());
         answer(1, "최초 근거");
         var stream = subscribe();
-        when(model.interactionTopic(anyString(), any())).thenThrow(new IllegalStateException("내부 오류"));
+        // 모델 장애는 기본 답변으로 처리한다. 작업 자체가 실패한 경우만 error 이벤트를 보낸다.
+        doThrow(new IllegalStateException("내부 오류")).when(consultation).answer(anyString(), any());
         send(owner, "follow", null).andExpect(status().isAccepted());
         await().atMost(Duration.ofSeconds(5)).untilAsserted(() ->
                 assertThat(stream.getContentAsString(StandardCharsets.UTF_8))
