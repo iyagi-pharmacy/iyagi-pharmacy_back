@@ -1,5 +1,6 @@
 package com.iyagi.iyagipharmacy_back.domain.consultation.controller;
 
+import java.time.LocalDate;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
 import javax.imageio.ImageIO;
@@ -64,7 +65,7 @@ class PhotoFileApiTests {
         // 매번 독립적인 테스트 소비자를 만들어 실제 계정이나 비밀번호에 의존하지 않는다.
         User user = users.saveAndFlush(new User(
                 loginId, loginId + "@example.test", null,
-                "테스트회원", loginId, (byte) 25, User.Gender.OTHER,
+                "테스트회원", loginId, LocalDate.of(1998, 6, 8), User.Gender.OTHER,
                 "01000000000", "11140"
         ));
 

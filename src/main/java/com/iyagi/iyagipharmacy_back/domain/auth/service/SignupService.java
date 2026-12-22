@@ -13,6 +13,8 @@ import com.iyagi.iyagipharmacy_back.domain.user.repository.SocialAccountReposito
 import com.iyagi.iyagipharmacy_back.domain.auth.dto.SocialIdentity;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.format.DateTimeParseException;
 import java.util.Locale;
 import java.util.regex.Pattern;
 import org.hibernate.exception.ConstraintViolationException;
@@ -72,6 +74,16 @@ public class SignupService {
         String email = SignupEmailVerificationService.normalizeEmail(request.email());
         String fullName = request.fullName().strip();
         String nickname = validateNickname(request.nickname());
+        LocalDate birthDate;
+        try {
+            birthDate = LocalDate.parse(request.birthDate());
+        } catch (DateTimeParseException exception) {
+            throw new BusinessException(ErrorCode.INVALID_INPUT);
+        }
+        int age = User.ageInKorea(birthDate);
+        if (age < 1 || age > 120) {
+            throw new BusinessException(ErrorCode.INVALID_INPUT);
+        }
         // 가입 화면에서 내려준 현존 시·군·구 코드만 저장한다.
         String regionCode = request.regionCode().strip();
         if (!regionCode.matches("[0-9]{5}") || !regions.existsById(regionCode)) {
@@ -104,7 +116,7 @@ public class SignupService {
 
         // 비밀번호 원문 대신 해시를 저장하고, 사용자 PK를 기준으로 약관 동의를 연결한다.
         User user = new User(loginId, email, passwordEncoder.encode(request.password()),
-                fullName, nickname, request.age().byteValue(), request.gender(),
+                fullName, nickname, birthDate, request.gender(),
                 request.phoneNumber().replace("-", ""), regionCode);
         saveUser(user);
         // 소셜 계정 연결도 가입 트랜잭션에 포함해 연결에 실패하면 새 회원 저장까지 롤백한다.

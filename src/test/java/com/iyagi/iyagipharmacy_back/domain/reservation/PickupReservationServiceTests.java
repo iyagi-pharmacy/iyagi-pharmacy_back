@@ -22,6 +22,7 @@ import com.iyagi.iyagipharmacy_back.domain.user.repository.UserRepository;
 import com.iyagi.iyagipharmacy_back.global.exception.BusinessException;
 import com.iyagi.iyagipharmacy_back.global.storage.FileStorageService;
 import com.iyagi.iyagipharmacy_back.global.storage.StoredFile;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
@@ -101,7 +102,7 @@ class PickupReservationServiceTests {
                 """);
         String name = "pickup-" + UUID.randomUUID();
         user = users.saveAndFlush(new User(name, name + "@example.test", "hash", "test", name,
-                (byte) 30, User.Gender.OTHER, "01000000000", "30200"));
+                LocalDate.of(1998, 6, 8), User.Gender.OTHER, "01000000000", "30200"));
         jdbc.update("INSERT INTO pharmacies (id, partnership_status, name, address, phone) VALUES (101, 'APPROVED', '한빛약국', '서울 영등포구', '02-1234-5678')");
         pharmacyId = 101;
         when(storage.store(any(), eq("prescriptions")))
@@ -220,7 +221,7 @@ class PickupReservationServiceTests {
                 .andExpect(jsonPath("$.data.requestMemo").value("mask request"));
         String name = "stranger-" + UUID.randomUUID();
         User stranger = users.saveAndFlush(new User(name, name + "@example.test", "hash", "stranger", name,
-                (byte) 30, User.Gender.OTHER, "01000000000", "30200"));
+                LocalDate.of(1998, 6, 8), User.Gender.OTHER, "01000000000", "30200"));
         mvc.perform(get("/api/pickup-reservations/{id}", confirmed.reservationId())
                 .with(authentication(new UsernamePasswordAuthenticationToken(stranger, null,
                         List.of(new SimpleGrantedAuthority("ROLE_CONSUMER"))))))
@@ -261,7 +262,7 @@ class PickupReservationServiceTests {
         assertThat(service.active(user).reservationId()).isEqualTo(id);
         String name = "other-" + UUID.randomUUID();
         User other = users.saveAndFlush(new User(name, name + "@example.test", "hash", "other", name,
-                (byte) 30, User.Gender.OTHER, "01000000000", "30200"));
+                LocalDate.of(1998, 6, 8), User.Gender.OTHER, "01000000000", "30200"));
         assertThat(service.consumerPage(other, null, 0, 20).content()).isEmpty();
         assertThat(service.active(other)).isNull();
     }
@@ -317,7 +318,7 @@ class PickupReservationServiceTests {
         long id = service.confirm(user, prepared.paymentAttemptId(), "token").reservationId();
         String name = "staff-" + UUID.randomUUID();
         User staffUser = users.saveAndFlush(new User(name, name + "@example.test", "hash", "staff", name,
-                (byte) 30, User.Gender.OTHER, "01000000000", "30200"));
+                LocalDate.of(1998, 6, 8), User.Gender.OTHER, "01000000000", "30200"));
         jdbc.update("UPDATE users SET role = 'PHARMACY_STAFF' WHERE id = ?", staffUser.getId());
         jdbc.update("INSERT INTO pharmacies (id, partnership_status, staff_user_id) VALUES (102, 'APPROVED', ?)",
                 staffUser.getId());
@@ -346,7 +347,7 @@ class PickupReservationServiceTests {
     private User assignedStaff() {
         String name = "staff-" + UUID.randomUUID();
         User staffUser = users.saveAndFlush(new User(name, name + "@example.test", "hash", "staff", name,
-                (byte) 30, User.Gender.OTHER, "01000000000", "30200"));
+                LocalDate.of(1998, 6, 8), User.Gender.OTHER, "01000000000", "30200"));
         jdbc.update("UPDATE users SET role = 'PHARMACY_STAFF' WHERE id = ?", staffUser.getId());
         jdbc.update("UPDATE pharmacies SET staff_user_id = ? WHERE id = ?", staffUser.getId(), pharmacyId);
         entityManager.clear();

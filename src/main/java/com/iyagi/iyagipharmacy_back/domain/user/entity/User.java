@@ -9,6 +9,9 @@ import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
 import jakarta.persistence.UniqueConstraint;
+import java.time.LocalDate;
+import java.time.Period;
+import java.time.ZoneId;
 
 /** MySQL users 테이블에 연결되는 회원 계정이다. 가입 서비스에서 검증을 마친 값을 저장한다. */
 @Entity
@@ -45,8 +48,8 @@ public class User {
     @Column(nullable = false, length = 50)
     private String nickname;
 
-    // 기존 MySQL TINYINT 컬럼과 맞춘다. 기본 가입의 허용 범위는 요청에서 1~120으로 검증한다.
-    private Byte age;
+    @Column(name = "birth_date")
+    private LocalDate birthDate;
 
     @Enumerated(EnumType.STRING)
     @Column(length = 24)
@@ -73,13 +76,13 @@ public class User {
 
     /** 공개 회원가입으로 생성되는 계정에는 서버가 소비자 역할을 부여한다. */
     public User(String loginId, String email, String passwordHash, String fullName, String nickname,
-                byte age, Gender gender, String phoneNumber, String regionCode) {
+                LocalDate birthDate, Gender gender, String phoneNumber, String regionCode) {
         this.loginId = loginId;
         this.email = email;
         this.passwordHash = passwordHash;
         this.fullName = fullName;
         this.nickname = nickname;
-        this.age = age;
+        this.birthDate = birthDate;
         this.gender = gender;
         this.phoneNumber = phoneNumber;
         this.regionCode = regionCode;
@@ -98,6 +101,12 @@ public class User {
     public String getNickname() { return nickname; }
     public String getFullName() { return fullName; }
     public String getRegionCode() { return regionCode; }
+    public LocalDate getBirthDate() { return birthDate; }
+
+    public static int ageInKorea(LocalDate birthDate) {
+        return Period.between(birthDate, LocalDate.now(ZoneId.of("Asia/Seoul"))).getYears();
+    }
+
     public Role getRole() { return role; }
 
     /** 가입 화면에서 선택할 수 있는 성별 코드다. */

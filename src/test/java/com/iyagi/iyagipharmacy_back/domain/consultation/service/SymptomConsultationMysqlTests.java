@@ -5,6 +5,7 @@ import com.iyagi.iyagipharmacy_back.domain.auth.service.LoginSessionService;
 import com.iyagi.iyagipharmacy_back.domain.user.entity.User;
 import com.iyagi.iyagipharmacy_back.domain.user.repository.UserRepository;
 import jakarta.servlet.http.Cookie;
+import java.time.LocalDate;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
@@ -79,7 +80,7 @@ class SymptomConsultationMysqlTests {
         insertProduct(53, "일반의약품", "다른 효능", SOURCE + "53");
 
         var user = users.saveAndFlush(new User("ragtest", "rag@example.test", null, "검증회원", "검증계정",
-                (byte) 25, User.Gender.OTHER, "01000000000", "11140"));
+                LocalDate.of(1998, 6, 8), User.Gender.OTHER, "01000000000", "11140"));
         Cookie cookie = new Cookie(LoginController.COOKIE_NAME, sessions.loginLinkedMember(user.getId()).token());
         String base = "/api/v1/ai/conversations";
         var room = mvc.perform(post(base).cookie(cookie).with(csrf()).contentType(MediaType.APPLICATION_JSON)

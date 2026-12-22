@@ -5,6 +5,8 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.when;
 import com.iyagi.iyagipharmacy_back.domain.auth.service.NaverOAuthClient;
 import com.iyagi.iyagipharmacy_back.domain.auth.service.GoogleOAuthClient;
+import java.time.LocalDate;
+import java.time.ZoneId;
 import java.net.URI;
 import java.util.concurrent.ThreadLocalRandom;
 import org.springframework.mock.web.MockHttpSession;
@@ -363,8 +365,11 @@ class SignupApiTests {
     @ValueSource(ints = {1, 120})
     void acceptsAgeBoundsAndNormalizesPhone(int age) throws Exception {
         Map<String, Object> request = validRequest();
-        request.put("age", age);
+        LocalDate birthDate = LocalDate.now(ZoneId.of("Asia/Seoul")).minusYears(age);
+        request.put("birthDate", birthDate.toString());
         signup(request).andExpect(status().isCreated());
+        assertThat(jdbc.queryForObject("select birth_date from users where login_id = ?", LocalDate.class, loginId))
+                .isEqualTo(birthDate);
         assertThat(jdbc.queryForObject("select phone_number from users where login_id = ?", String.class, loginId))
                 .isEqualTo("01012345678");
     }
@@ -568,7 +573,8 @@ class SignupApiTests {
         var cookie = login.getCookie("IYAGI_SESSION");
         assertThat(cookie).isNotNull();
         mvc.perform(get("/api/auth/me").cookie(cookie)).andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.loginId").value(loginId));
+                .andExpect(jsonPath("$.data.loginId").value(loginId))
+                .andExpect(jsonPath("$.data.birthDate").value("1998-06-08"));
     }
 
     private String signupAttempt(MockHttpSession browser, String provider) throws Exception {
@@ -649,7 +655,7 @@ class SignupApiTests {
     /** 누락 시 가입을 거절해야 하는 JSON 필드 목록이다. */
     private static Stream<String> requiredFields() {
         return Stream.of("loginId", "password", "email", "fullName", "nickname",
-                "age", "gender", "phoneNumber", "regionCode", "emailVerificationToken", "consents");
+                "birthDate", "gender", "phoneNumber", "regionCode", "emailVerificationToken", "consents");
     }
 
     /** 필수 약관을 한 종류씩 보내는 테스트에 사용하는 입력 목록이다. */
@@ -659,6 +665,7 @@ class SignupApiTests {
 
     /** 비밀번호 구성, 이름, 나이, 국내 휴대전화의 잘못된 입력 예시다. */
     private static Stream<Arguments> invalidSignupInputs() {
+        LocalDate today = LocalDate.now(ZoneId.of("Asia/Seoul"));
         return Stream.of(
                 Arguments.of("password", "lowercase!123"),
                 Arguments.of("password", "UPPERCASE!123"),
@@ -667,9 +674,12 @@ class SignupApiTests {
                 Arguments.of("password", "Short!"),
                 Arguments.of("fullName", " 김 "),
                 Arguments.of("fullName", "김１"),
-                Arguments.of("age", 0),
-                Arguments.of("age", 121),
-                Arguments.of("age", 25.5),
+                Arguments.of("birthDate", today.plusDays(1).toString()),
+                Arguments.of("birthDate", today.minusYears(1).plusDays(1).toString()),
+                Arguments.of("birthDate", today.minusYears(121).toString()),
+                Arguments.of("birthDate", "19980228"),
+                Arguments.of("birthDate", 19980228),
+                Arguments.of("birthDate", "1998-02-30"),
                 Arguments.of("phoneNumber", "01212345678"),
                 Arguments.of("phoneNumber", "01512345678"),
                 Arguments.of("phoneNumber", "011123456"),
@@ -692,7 +702,7 @@ class SignupApiTests {
                 "email", email,
                 "fullName", "가입테스트",
                 "nickname", loginId,
-                "age", 25,
+                "birthDate", "1998-06-08",
                 "gender", "OTHER",
                 "phoneNumber", "010-1234-5678",
                 "regionCode", "11560",

@@ -1,5 +1,6 @@
 package com.iyagi.iyagipharmacy_back.domain.drug;
 
+import java.time.LocalDate;
 import com.iyagi.iyagipharmacy_back.domain.auth.controller.LoginController;
 import com.iyagi.iyagipharmacy_back.domain.auth.service.LoginSessionService;
 import com.iyagi.iyagipharmacy_back.domain.user.entity.User;
@@ -35,7 +36,7 @@ class DrugProductApiTests {
 
     private Cookie login() {
         var member = users.saveAndFlush(new User("drugreader", "drug@example.test", null, "테스트회원",
-                "품목조회", (byte) 25, User.Gender.OTHER, "01000000000", "11140"));
+                "품목조회", LocalDate.of(1998, 6, 8), User.Gender.OTHER, "01000000000", "11140"));
         return new Cookie(LoginController.COOKIE_NAME, sessions.loginLinkedMember(member.getId()).token());
     }
 

@@ -146,7 +146,7 @@ GET    /api/users/me/consents
 POST   /api/users/me/consents
 ```
 
-회원가입 요청에는 `loginId`, `email`, `password`, `fullName`, `nickname`, `age`, `gender`, `phoneNumber`, `regionCode`, 약관 종류별 `documentVersion`이 필요하다. 이메일 인증 토큰도 함께 제출한다.
+회원가입 요청에는 `loginId`, `email`, `password`, `fullName`, `nickname`, `birthDate`, `gender`, `phoneNumber`, `regionCode`, 약관 종류별 `documentVersion`이 필요하다. 이메일 인증 토큰도 함께 제출한다. `birthDate`는 `YYYY-MM-DD` 형식이며, 한국 날짜 기준 만 1~120세를 허용한다. 로그인 및 `GET /api/auth/me` 응답의 `birthDate`와 `age`는 저장된 생년월일과 조회 시 계산한 만 나이다. 생년월일이 없는 계정은 두 필드에 `null`을 반환한다.
 
 미연결 소셜 계정의 콜백은 `/signup/social#<가입 시도 ID>`로 이동한다. 이 폼은 개설 시 받은 ID를 `X-Signup-Attempt` 헤더에 담아 같은 브라우저 세션에서 `POST /api/auth/social-signup`으로 제출한다. JSON과 사진을 첨부한 multipart 모두 일반 가입과 같은 본문을 사용한다. 다른 소셜 인증을 시작했거나 세션이 만료되면 `409 SOCIAL_SIGNUP_EXPIRED`를 표시하고 재인증한다. 일반 가입 API로 재시도하면 안 된다.
 

@@ -9,6 +9,7 @@ import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import java.time.Duration;
+import java.time.LocalDate;
 import java.util.List;
 import org.springframework.http.HttpHeaders;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -70,12 +71,13 @@ public class LoginController {
                     user.getId());
             pharmacyId = ids.isEmpty() ? null : ids.getFirst();
         }
+        LocalDate birthDate = user.getBirthDate();
         return new UserInfo(user.getId(), user.getLoginId(), user.getFullName(), user.getNickname(), user.getRole(), pharmacyId,
-                user.getRegionCode());
+                user.getRegionCode(), birthDate, birthDate == null ? null : User.ageInKorea(birthDate));
     }
 
     public record LoginRequest(@NotBlank String loginId, @NotBlank String password, @NotNull Boolean autoLogin) { }
     public record UserInfo(Long id, String loginId, String fullName, String nickname, User.Role role, Long pharmacyId,
-                           String regionCode) { }
+                           String regionCode, LocalDate birthDate, Integer age) { }
     public record CsrfInfo(String headerName, String token) { }
 }

@@ -5,6 +5,7 @@ import com.iyagi.iyagipharmacy_back.domain.auth.service.LoginSessionService;
 import com.iyagi.iyagipharmacy_back.domain.user.entity.User;
 import com.iyagi.iyagipharmacy_back.domain.user.repository.UserRepository;
 import jakarta.servlet.http.Cookie;
+import java.time.LocalDate;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
@@ -111,7 +112,7 @@ class PhotoConversationTests {
     private Cookie login() {
         String id = "p" + UUID.randomUUID().toString().substring(0,8);
         var user = users.saveAndFlush(new User(id, id + "@example.test", null, "테스트회원", id,
-                (byte)25, User.Gender.OTHER, "01000000000", "11140"));
+                LocalDate.of(1998, 6, 8), User.Gender.OTHER, "01000000000", "11140"));
         return new Cookie(LoginController.COOKIE_NAME, sessions.loginLinkedMember(user.getId()).token());
     }
 

@@ -21,6 +21,7 @@ import com.iyagi.iyagipharmacy_back.global.exception.BusinessException;
 import com.iyagi.iyagipharmacy_back.global.exception.ErrorCode;
 import com.iyagi.iyagipharmacy_back.global.storage.FileStorageService;
 import com.iyagi.iyagipharmacy_back.global.storage.StoredFile;
+import java.time.LocalDate;
 import java.util.Map;
 import java.util.UUID;
 import org.springframework.core.io.ByteArrayResource;
@@ -92,7 +93,7 @@ class PartnershipServiceTests {
                 """);
         String name = "partnership-" + UUID.randomUUID();
         applicant = users.saveAndFlush(new User(name, name + "@example.test", "hash", "테스트약사",
-                name, (byte) 30, User.Gender.OTHER, "01000000000", "30200"));
+                name, LocalDate.of(1998, 6, 8), User.Gender.OTHER, "01000000000", "30200"));
         when(storage.store(any(), eq("partnership-documents")))
                 .thenReturn(new StoredFile("partnership-documents/first.pdf", "file.pdf", "application/pdf", 8));
     }
@@ -270,7 +271,7 @@ class PartnershipServiceTests {
                 .isInstanceOf(BusinessException.class)
                 .extracting("errorCode").isEqualTo(ErrorCode.PARTNERSHIP_INVALID_STATE);
         User other = users.saveAndFlush(new User("other-" + UUID.randomUUID(), "other-" + UUID.randomUUID() + "@example.test",
-                "hash", "테스트약사", "other-" + UUID.randomUUID(), (byte) 30,
+                "hash", "테스트약사", "other-" + UUID.randomUUID(), LocalDate.of(1998, 6, 8),
                 User.Gender.OTHER, "01000000000", "30200"));
         assertThatThrownBy(() -> service.resubmit(other, request("1024"), null, null))
                 .isInstanceOf(BusinessException.class)
@@ -362,7 +363,7 @@ class PartnershipServiceTests {
         service.terminate(users.findById(applicant.getId()).orElseThrow());
         String loginId = "other-" + UUID.randomUUID();
         User other = users.saveAndFlush(new User(loginId, loginId + "@example.test", "hash", "테스트약사",
-                loginId, (byte) 30, User.Gender.OTHER, "01000000000", "30200"));
+                loginId, LocalDate.of(1998, 6, 8), User.Gender.OTHER, "01000000000", "30200"));
 
         assertThatThrownBy(() -> service.apply(other, request("1044"), document(), document()))
                 .isInstanceOf(BusinessException.class)
