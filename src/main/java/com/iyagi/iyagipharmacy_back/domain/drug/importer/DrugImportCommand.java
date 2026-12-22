@@ -23,11 +23,21 @@ public final class DrugImportCommand {
         if (dur && args.length != 4) {
             throw new IllegalArgumentException("--import-drugs --dur <YYYY-MM-DD> <병용금기 전체 JSON 디렉터리>");
         }
-        if (!dur && args.length != 3) {
+        boolean ingredients = args.length > 1 && "--ingredients-only".equals(args[1]);
+        if (ingredients && args.length != 4) {
+            throw new IllegalArgumentException("--import-drugs --ingredients-only <허가성분.json> <e약은요.json>");
+        }
+        if (!dur && !ingredients && args.length != 3) {
             throw new IllegalArgumentException("--import-drugs <e약은요.json> <품목허가상세.json> 또는 --import-drugs --pills-only <낱알전체.json>");
         }
         var db = new DriverManagerDataSource(System.getenv("DB_URL"), System.getenv("DB_USERNAME"),
                 System.getenv("DB_PASSWORD"));
+        if (ingredients) {
+            var summary = IngredientImport.apply(db, readItems(new File(args[2]), "ITEM_SEQ"),
+                    readItems(new File(args[3]), "itemSeq"));
+            System.out.println("성분·상호작용 보완 완료 " + summary);
+            return;
+        }
         if (dur) {
             int count = DurImport.importPages(db, java.time.LocalDate.parse(args[2]), new File(args[3]));
             System.out.printf("DUR 병용금기 규칙 %d개 적재 완료%n", count);
@@ -142,19 +152,22 @@ public final class DrugImportCommand {
         return codes.size();
     }
 
+    static String sourceUrl(String code) {
+        // 의약품안전나라의 동일 품목 페이지에서 허가 정보와 e약은요를 함께 확인할 수 있다.
+        return UriComponentsBuilder.fromUriString("https://nedrug.mfds.go.kr/pbp/CCBBB01/getItemDetail")
+                .queryParam("itemSeq", "{code}").encode().buildAndExpand(code).toUriString();
+    }
+
     private static MapSqlParameterSource parameters(String code, JsonNode easy, JsonNode permit) {
         String name = first(text(permit, "ITEM_NAME"), text(easy, "itemName"));
         if (name == null) {
             throw new IllegalArgumentException("품목명이 누락되었습니다. " + code);
         }
-        // 의약품안전나라의 동일 품목 페이지에서 허가 정보와 e약은요를 함께 확인할 수 있다.
-        String source = UriComponentsBuilder.fromUriString("https://nedrug.mfds.go.kr/pbp/CCBBB01/getItemDetail")
-                .queryParam("itemSeq", "{code}").encode().buildAndExpand(code).toUriString();
         String warnings = Stream.of("atpnWarnQesitm", "atpnQesitm", "intrcQesitm")
                 .map(field -> text(easy, field)).filter(java.util.Objects::nonNull)
                 .collect(Collectors.joining("\n\n"));
         return new MapSqlParameterSource()
-                .addValue("code", code).addValue("name", name).addValue("source", source)
+                .addValue("code", code).addValue("name", name).addValue("source", sourceUrl(code))
                 .addValue("category", text(permit, "ETC_OTC_CODE"))
                 .addValue("manufacturer", first(text(permit, "ENTP_NAME"), text(easy, "entpName")))
                 .addValue("indications", label(text(easy, "efcyQesitm"), permit, "EE_DOC_DATA"))
@@ -172,7 +185,7 @@ public final class DrugImportCommand {
         return easy == null ? PermitLabel.read(text(permit, field)) : easy;
     }
 
-    private static String text(JsonNode row, String field) {
+    static String text(JsonNode row, String field) {
         String value = row == null ? null : row.path(field).asText(null);
         return value == null || value.isBlank() ? null : value.strip();
     }
