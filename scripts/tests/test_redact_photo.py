@@ -155,6 +155,18 @@ class RedactTests(unittest.TestCase):
         with self.assertRaises(redact.Unreadable):
             redact.pill_image(rgb, [(left[0], "A", 1), (right[0], "B", 1)], self.catalog)
 
+    def test_unmarked_pink_tablets_return_only_local_appearance(self):
+        image = Image.new("RGB", (600, 500), "white")
+        draw = ImageDraw.Draw(image)
+        for y in (75, 260):
+            draw.rounded_rectangle((125, y, 405, y+110), radius=55, fill=(247, 168, 170))
+        stream = io.BytesIO()
+        image.save(stream, "PNG")
+        self.ocr.readtext.return_value = []
+        result = json.loads(redact.sanitize(stream.getvalue(), self.catalog, self.ocr))
+        self.assertEqual(result["pills"], [dict(shape="장방형", colors=["분홍"],
+                                               imprintFront=None, lineFront=None)] * 2)
+
     def test_opencv_line_array_shapes(self):
         rgb = np.asarray(Image.open(io.BytesIO(fixture(True))).convert("RGB"))
         words = [([[360,275],[560,275],[560,380],[360,380]], "AB", 0.99)]

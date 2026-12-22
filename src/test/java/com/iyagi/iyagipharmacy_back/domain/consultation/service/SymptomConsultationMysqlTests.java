@@ -63,13 +63,14 @@ class SymptomConsultationMysqlTests {
     @Autowired UserRepository users;
     @Autowired LoginSessionService sessions;
     @Autowired ObjectMapper mapper;
+    @MockitoBean TitleModel titles;
     @MockitoBean SymptomModel model;
 
     @Test
     // Hibernate가 만든 빈 테스트 테이블을 #34 시점으로 맞추고 실제 #39 색인 SQL을 적용한다.
     @Sql(statements = {"ALTER TABLE drug_products DROP COLUMN interactions", """
             CREATE TABLE ai_conversations (id BIGINT AUTO_INCREMENT PRIMARY KEY, user_id BIGINT NOT NULL,
-                mode VARCHAR(32) NOT NULL, messages JSON NOT NULL, created_at TIMESTAMP, updated_at TIMESTAMP);
+                title VARCHAR(50), title_source VARCHAR(12), mode VARCHAR(32) NOT NULL, messages JSON NOT NULL, created_at TIMESTAMP, updated_at TIMESTAMP);
             """})
     @Sql("file:docs/sql/039-drug-evidence-index.sql")
     void streamsAndRestoresCandidatesThenLooksUpTheSecondProductsCurrentLabel() throws Exception {

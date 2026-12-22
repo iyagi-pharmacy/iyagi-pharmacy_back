@@ -42,7 +42,8 @@ public class PhotoFiles {
     // 발급 시 신고한 형식과 크기를 저장해 두고 실제 업로드된 이미지와 대조한다.
     public Ticket request(long user, Request input) {
         check("AI_CONSULTATION_PHOTO".equals(input.purpose()) &&
-                ("image/jpeg".equals(input.mimeType()) || "image/png".equals(input.mimeType()))
+                ("image/jpeg".equals(input.mimeType()) || "image/png".equals(input.mimeType())
+                        || "image/webp".equals(input.mimeType()))
                 && input.sizeBytes() > 0 && input.sizeBytes() <= 10 * 1024 * 1024);
         var expiry = OffsetDateTime.now().plusMinutes(5).withNano(0);
         var keys = new GeneratedKeyHolder();

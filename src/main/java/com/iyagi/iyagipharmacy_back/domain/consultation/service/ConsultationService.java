@@ -89,7 +89,7 @@ public class ConsultationService {
     public ConversationListResponse list(long userId, String cursor) {
         // 로그인한 사용자의 상담만 조회
         String sql = """
-                SELECT id, mode, updated_at
+                SELECT id, mode, title, updated_at
                 FROM ai_conversations
                 WHERE user_id = ?
                 """;
@@ -102,7 +102,7 @@ public class ConsultationService {
             LocalDateTime updatedAt = rs.getObject("updated_at", LocalDateTime.class);
             return new ConversationListResponse.Item(
                     rs.getLong("id"),
-                    rs.getString("mode"),
+                    rs.getString("mode"), rs.getString("title"),
                     updatedAt.atZone(DB_ZONE).toOffsetDateTime()
             );
         };
@@ -143,7 +143,7 @@ public class ConsultationService {
 
         // 상담방 ID와 로그인 사용자 ID가 모두 일치하는 행만 조회한다.
         String sql = """
-                    SELECT id, mode, updated_at, messages
+                    SELECT id, mode, title, updated_at, messages
                     FROM ai_conversations
                     WHERE id = ? AND user_id = ?
                 """;
@@ -198,7 +198,7 @@ public class ConsultationService {
                     .toOffsetDateTime();
 
             return new ConversationDetailResponse(
-                    rs.getLong("id"), rs.getString("mode"), updatedAt, messages, results
+                    rs.getLong("id"), rs.getString("mode"), rs.getString("title"), updatedAt, messages, results
             );
         }, conversationId, userId);
     }
@@ -232,14 +232,16 @@ public class ConsultationService {
     public List<ConversationTurn> historyBefore(long roomId, long questionId) {
         String json = jdbc.queryForObject("SELECT messages FROM ai_conversations WHERE id = ?", String.class, roomId);
         List<StoredMessage> entries = objectMapper.readValue(json, new TypeReference<List<StoredMessage>>() {});
+        boolean photo = entries.stream().anyMatch(entry ->
+                entry.messageId() == questionId && "PHOTO".equals(entry.mode()));
         var turns = new ArrayList<ConversationTurn>();
         for (StoredMessage entry : entries) {
             if (entry.messageId() >= questionId) {
                 break;
             }
-            // 증상 상담의 후보 참조가 사진 품목 선택 검증을 우회하지 않도록 문맥을 분리한다.
-            if ("PHOTO".equals(entry.mode())) continue;
-            var candidates = entry.results() == null || !"ASSISTANT".equals(entry.role())
+            // 사진 상담의 일반 질문에는 대화만 전달하고 품목 참조는 명시적인 후보 선택을 거친다.
+            if (photo != "PHOTO".equals(entry.mode())) continue;
+            var candidates = photo || entry.results() == null || !"ASSISTANT".equals(entry.role())
                     ? List.<ConversationTurn.Candidate>of()
                     : entry.results().stream().map(c -> new ConversationTurn.Candidate(c.productId(), c.title())).toList();
             String text = entry.text() == null ? "" : entry.text();
@@ -291,6 +293,18 @@ public class ConsultationService {
         if (ownerIds.getFirst() != userId) {
             throw new BusinessException(ErrorCode.FORBIDDEN);
         }
+    }
+
+    @Transactional
+    public void rename(long userId, long conversationId, String title) {
+        requireOwner(userId, conversationId);
+        if (title.isBlank() || title.length() > 50 || title.lines().count() > 1) {
+            throw new BusinessException(ErrorCode.INVALID_INPUT);
+        }
+        jdbc.update("""
+                UPDATE ai_conversations SET title = ?, title_source = 'MANUAL', updated_at = updated_at
+                WHERE id = ? AND user_id = ?
+                """, title, conversationId, userId);
     }
 
     // 사용자 메시지 저장
@@ -452,6 +466,12 @@ public class ConsultationService {
     // 해당 질문의 최종 답변을 처음 저장했으면 true, 이미 저장돼 있으면 false를 반환한다.
     @Transactional
     public boolean saveFinalReply(long conversationId, long jobId, String text, List<ConsultationCard> cards) {
+        return saveFinalReply(conversationId, jobId, text, cards, null);
+    }
+
+    @Transactional
+    public boolean saveFinalReply(long conversationId, long jobId, String text, List<ConsultationCard> cards,
+                                  PhotoIdentification.Status photoStatus) {
         var history = lockHistory(conversationId);
         var question = unfinishedQuestion(history, jobId);
         if (question == null) {
@@ -475,6 +495,16 @@ public class ConsultationService {
         ));
 
         saveHistory(conversationId, history);
+        // 판독 불가 또는 판독 상태가 누락된 사진은 질문과 재촬영 안내를 외부 제목 모델로 보내지 않는다.
+        if (question.get("fileId") != null && (photoStatus == null || photoStatus == PhotoIdentification.Status.UNREADABLE)) {
+            return true;
+        }
+        boolean selected = question.get("selectedProductId") != null;
+        if (jobId == 1 || (selected && question.get("requestedProductId") != null)) {
+            eventPublisher.publishEvent(new ConversationTitles.Request(conversationId,
+                    Objects.toString(question.get("text"), ""), text, "PHOTO".equals(question.get("mode")), selected,
+                    cards.stream().map(ConsultationCard::name).filter(Objects::nonNull).limit(3).toList()));
+        }
         return true;
     }
 

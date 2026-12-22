@@ -25,6 +25,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 import tools.jackson.databind.ObjectMapper;
@@ -55,6 +56,8 @@ class PhotoConversationTests {
     @Autowired UserRepository users;
     @Autowired LoginSessionService sessions;
     @Autowired ObjectMapper json;
+    @MockitoBean TitleModel titles;
+    @MockitoSpyBean ConversationTitles titleJobs;
     @MockitoBean PhotoReader reader;
     @MockitoBean SymptomModel model;
 
@@ -66,7 +69,7 @@ class PhotoConversationTests {
     void setup() throws Exception {
         db.execute("""
                 CREATE TABLE IF NOT EXISTS ai_conversations (
-                    id BIGINT AUTO_INCREMENT PRIMARY KEY, user_id BIGINT NOT NULL, mode VARCHAR(32),
+                    id BIGINT AUTO_INCREMENT PRIMARY KEY, user_id BIGINT NOT NULL, title VARCHAR(50), title_source VARCHAR(12), mode VARCHAR(32),
                     messages JSON NOT NULL, created_at TIMESTAMP, updated_at TIMESTAMP)
                 """);
         db.execute("DROP TABLE IF EXISTS consultation_photos");
@@ -174,6 +177,69 @@ class PhotoConversationTests {
     }
 
     @Test
+    void updatesPhotoTitleOnceAndPreservesManualRenameDuringGeneration() throws Exception {
+        complete();
+        when(titles.generate(any())).thenReturn("사진으로 약 후보 확인", "품목22 사용 정보");
+        send(room,owner,file).andExpect(status().isAccepted());
+        await().untilAsserted(() -> mvc.perform(get(room).cookie(owner))
+                .andExpect(jsonPath("$.title").value("사진으로 약 후보 확인")));
+        send(room,owner,ask("choose",22L)).andExpect(status().isAccepted());
+        await().untilAsserted(() -> mvc.perform(get(room).cookie(owner))
+                .andExpect(jsonPath("$.title").value("품목22 사용 정보")));
+
+        long id = Long.parseLong(room.substring(room.lastIndexOf('/') + 1));
+        var generator = new ConversationTitles(db, titles, Runnable::run,
+                mock(com.iyagi.iyagipharmacy_back.domain.consultation.controller.ConsultationEventsStreams.class));
+        db.update("UPDATE ai_conversations SET title_source='PHOTO' WHERE id=?", id);
+        when(titles.generate(any())).thenAnswer(call -> {
+            mvc.perform(patch(room + "/title").cookie(owner).with(csrf()).contentType("application/json")
+                    .content("{\"title\":\"나의 제목\"}")).andExpect(status().isOk());
+            return "늦게 생성한 제목";
+        });
+        generator.generate(new ConversationTitles.Request(id, "질문", "답변", true, true, List.of()));
+        mvc.perform(get(room).cookie(owner)).andExpect(jsonPath("$.title").value("나의 제목"));
+    }
+
+    @Test
+    void selectingCardShowsOverviewThenResolvesThisDrugWithoutRepeatingId() throws Exception {
+        complete();
+        send(room,owner,file).andExpect(status().isAccepted());
+        waitForMessages(2);
+        send(room,owner,"""
+                {"mode":"PHOTO","clientMessageId":"choose","selectedProductId":22}
+                """).andExpect(status().isAccepted());
+        waitForMessages(4);
+        verifyNoInteractions(model);
+        var detail = mvc.perform(get(room).cookie(owner)).andReturn().getResponse();
+        assertThat(json.readTree(detail.getContentAsByteArray()).get("messages").get(3).get("text").asText())
+                .contains("품목22", "효능·효과", "용법·용량", "공식 주의사항 22", "출처: 식약처")
+                .doesNotContain("공식 주의사항 11");
+        send(room,owner,ask("this",null)).andExpect(status().isAccepted());
+        waitForMessages(6);
+        mvc.perform(get(room).cookie(owner))
+                .andExpect(jsonPath("$.messages[4].selectedProductId").value(22))
+                .andExpect(jsonPath("$.messages[5].text").value(org.hamcrest.Matchers.containsString("공식 주의사항 22")));
+    }
+
+    @Test
+    void acceptsGeneralQuestionsOnlyAfterPhotoMessageAndAllowsMorePhotos() throws Exception {
+        complete();
+        send(room,owner,ask("invalid",11L).replace("{","{\"fileId\":1,")).andExpect(status().isBadRequest());
+        send(room,owner,ask("first",null)).andExpect(status().isBadRequest());
+        send(room,owner,file.replace("{","{\"text\":\"포장 사진입니다\",")).andExpect(status().isAccepted());
+        waitForMessages(2);
+        send(room,owner,ask("general",null)).andExpect(status().isAccepted());
+        waitForMessages(4);
+        verify(model).plan(anyString(), argThat(turns -> turns.size() == 2
+                && turns.getFirst().text().equals("포장 사진입니다") && turns.getLast().candidates().isEmpty()));
+        send(room,owner,file.replace("photo-1","photo-2")).andExpect(status().isAccepted());
+        waitForMessages(6);
+        send(room,owner,file.replace("photo-1","photo-3").replace("{","{\"text\":\"뒷면입니다\","))
+                .andExpect(status().isAccepted());
+        waitForMessages(8);
+    }
+
+    @Test
     void rejectsWrongOwnerUnverifiedFilesOtherRoomsAndInvalidSelections() throws Exception {
         send(room,owner,file).andExpect(status().isBadRequest());
         complete();
@@ -185,7 +251,7 @@ class PhotoConversationTests {
         waitForMessages(2);
         send(create(owner),owner,ask("other",11L)).andExpect(status().isBadRequest());
         send(room,owner,ask("foreign",33L)).andExpect(status().isBadRequest());
-        send(room,owner,ask("none",null)).andExpect(status().isBadRequest());
+        send(create(owner),owner,ask("none",null)).andExpect(status().isBadRequest());
         send(room,owner,ask("mixed",11L).replace("{","{\"fileId\":1,")).andExpect(status().isBadRequest());
         send(room,owner,ask("array",11L).replace("{","{\"productIds\":[11],")).andExpect(status().isBadRequest());
         send(room,owner,ask("photo-1",11L)).andExpect(status().isBadRequest());
@@ -208,7 +274,29 @@ class PhotoConversationTests {
         await().atMost(Duration.ofSeconds(6)).untilAsserted(() -> assertThat(stream.getContentAsString())
                 .contains("event:result","\"cards\":[]","event:done").doesNotContain("event:error"));
         send(room,owner,ask("old",11L)).andExpect(status().isBadRequest());
-        send(room,owner,ask("implicit",null)).andExpect(status().isBadRequest());
+        send(room,owner,ask("implicit",null)).andExpect(status().isAccepted());
+        waitForMessages(8);
+        mvc.perform(get(room).cookie(owner)).andExpect(jsonPath("$.messages[6].selectedProductId").doesNotExist());
+    }
+
+    @Test
+    void unreadableFirstPhotoSavesAndStreamsGuidanceWithoutSchedulingExternalTitle() throws Exception {
+        complete();
+        when(reader.extract(any())).thenThrow(new PhotoRedactor.Unreadable());
+        var stream = mvc.perform(get(room + "/events").cookie(owner)).andReturn().getResponse();
+        send(room, owner, file.replace("{", "{\"text\":\"외부로 보내면 안 되는 문구\","))
+                .andExpect(status().isAccepted());
+
+        await().atMost(Duration.ofSeconds(6)).untilAsserted(() ->
+                assertThat(stream.getContentAsString(StandardCharsets.UTF_8))
+                        .contains("event:delta", "선명하게 촬영해 주세요", "event:result", "event:done")
+                        .doesNotContain("event:error", "event:title"));
+        mvc.perform(get(room).cookie(owner))
+                .andExpect(jsonPath("$.messages[1].text").value(org.hamcrest.Matchers.containsString("선명하게 촬영해 주세요")))
+                .andExpect(jsonPath("$.title").doesNotExist());
+        // done은 저장 트랜잭션의 커밋 이후 전달되므로 비동기 모델 호출 전의 작업 등록까지 검사한다.
+        verify(titleJobs, never()).schedule(any());
+        verifyNoInteractions(titles);
     }
 
     @Test

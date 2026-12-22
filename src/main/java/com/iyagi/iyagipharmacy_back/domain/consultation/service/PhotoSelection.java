@@ -37,7 +37,10 @@ class PhotoSelection {
             }
         }
         Long id = requested != null ? requested : selected;
-        if (id == null || result == null || !(result.get("results") instanceof List<?> cards)
+        // 업로드가 아닌 이 방에 저장된 사진 질문을 기준으로 후속 질문을 허용한다.
+        if (jobId == null) throw new BusinessException(ErrorCode.INVALID_INPUT);
+        if (id == null) return null;
+        if (result == null || !(result.get("results") instanceof List<?> cards)
                 || cards.stream().noneMatch(card -> card instanceof Map<?, ?> data
                         && id.equals(number(data.get("productId"))))) {
             throw new BusinessException(ErrorCode.INVALID_INPUT);

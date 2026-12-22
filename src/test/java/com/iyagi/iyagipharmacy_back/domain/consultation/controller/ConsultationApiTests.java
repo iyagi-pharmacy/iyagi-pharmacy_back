@@ -1,6 +1,8 @@
 package com.iyagi.iyagipharmacy_back.domain.consultation.controller;
 
 import com.iyagi.iyagipharmacy_back.domain.consultation.service.ConsultationService;
+import com.iyagi.iyagipharmacy_back.domain.consultation.service.TitleModel;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 
 import com.iyagi.iyagipharmacy_back.domain.consultation.service.SymptomConsultation;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
@@ -60,6 +62,7 @@ class ConsultationApiTests {
     @Autowired JdbcTemplate jdbc;
     @Autowired ObjectMapper objectMapper;
     @Autowired ConsultationService consultationService;
+    @MockitoBean TitleModel titles;
     @MockitoBean SymptomConsultation symptoms;
 
     @BeforeEach
@@ -69,7 +72,7 @@ class ConsultationApiTests {
             CREATE TABLE IF NOT EXISTS ai_conversations (
                 id BIGINT AUTO_INCREMENT PRIMARY KEY,
                 user_id BIGINT NOT NULL REFERENCES users(id),
-                mode VARCHAR(32) NOT NULL,
+                title VARCHAR(50), title_source VARCHAR(12), mode VARCHAR(32) NOT NULL,
                 messages JSON NOT NULL,
                 created_at TIMESTAMP NOT NULL,
                 updated_at TIMESTAMP NOT NULL
@@ -116,6 +119,25 @@ class ConsultationApiTests {
     }
 
     // ----------------------- 테스트 함수 -----------------------
+
+    @Test
+    void onlyOwnerCanRenameAndBothViewsShowTheNewTitle() throws Exception {
+        Cookie owner = consumerSession("title-owner");
+        Cookie other = consumerSession("title-other");
+        String base = "/api/v1/ai/conversations";
+        String room = base + "/" + createConversation(owner);
+        String body = "{\"title\":\"  내 상담 기록  \"}";
+        mvc.perform(patch(room + "/title").cookie(other).with(csrf()).contentType("application/json").content(body))
+                .andExpect(status().isForbidden());
+        for (String invalid : List.of("   ", "가".repeat(51))) {
+            mvc.perform(patch(room + "/title").cookie(owner).with(csrf()).contentType("application/json")
+                    .content("{\"title\":\"" + invalid + "\"}")).andExpect(status().isBadRequest());
+        }
+        mvc.perform(patch(room + "/title").cookie(owner).with(csrf()).contentType("application/json").content(body))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.title").value("내 상담 기록"));
+        mvc.perform(get(room).cookie(owner)).andExpect(jsonPath("$.title").value("내 상담 기록"));
+        mvc.perform(get(base).cookie(owner)).andExpect(jsonPath("$.items[0].title").value("내 상담 기록"));
+    }
 
     // 테스트 1: 비로그인 사용자가 상담 목록 조회 테스트
     @Test
@@ -558,6 +580,7 @@ class ConsultationApiTests {
         await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> {
             mvc.perform(get(roomUrl).cookie(owner))
                     .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.title").value("증상과 의약품 상담"))
                     .andExpect(jsonPath("$.messages.length()").value(2))
                     .andExpect(jsonPath("$.messages[0].role").value("USER"))
                     .andExpect(jsonPath("$.messages[1].role").value("ASSISTANT"))

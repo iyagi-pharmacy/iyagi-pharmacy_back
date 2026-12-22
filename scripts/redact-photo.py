@@ -57,9 +57,12 @@ class Catalog:
     def __init__(self, rows):
         self.labels = {}
         self.marks = set()
+        self.fragments = set()
         names = set()
         for name, maker, front, back in rows:
             for raw in (front, back):
+                self.fragments.update(part for part in (raw or "").upper().split()
+                                      if MARK.fullmatch(part) and len(part) >= 3 and not part.isdigit())
                 mark = normalize(raw)
                 if MARK.fullmatch(mark) and not (mark.isdigit() and len(mark) > 4):
                     self.marks.add(mark)
@@ -159,6 +162,123 @@ def pill_regions(rgb):
                 and area >= 0.93 * cv2.contourArea(cv2.convexHull(contour))):
             regions.append(contour)
     return sorted(regions, key=lambda c: cv2.boundingRect(c)[:2])
+
+
+def appearance_regions(rgb):
+    # 밝기 차가 작거나 그림자가 이어진 경우 색차와 저채도 영역을 따로 분리한다.
+    h, s, v = cv2.split(cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV))
+    lab = cv2.cvtColor(rgb, cv2.COLOR_RGB2LAB)
+    masks = [(s < 23) & (v > 175), lab[:, :, 1] > 138,
+             (s > 43) & (h > 18) & (h < 100), s > 65]
+    height, width = h.shape
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))
+    regions = []
+    for index, mask in enumerate(masks):
+        binary = cv2.morphologyEx(mask.astype(np.uint8), cv2.MORPH_OPEN, kernel)
+        if index != 1:
+            binary = cv2.morphologyEx(binary, cv2.MORPH_CLOSE, kernel)
+        for contour in cv2.findContours(binary, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]:
+            x, y, w, ht = cv2.boundingRect(contour)
+            if min(x, y, width-x-w, height-y-ht) < 2 or min(w, ht) < 45:
+                continue
+            area = cv2.contourArea(contour)
+            short, long = sorted(cv2.minAreaRect(contour)[1])
+            if (short < 40 or long > 3.6 * short or not 0.003 < area/(width*height) < 0.75
+                    or not 0.67 < area/(short*long) < 0.95
+                    or area < 0.93 * cv2.contourArea(cv2.convexHull(contour))):
+                continue
+            regions.append(contour)
+    unique = []
+    for contour in sorted(regions, key=cv2.contourArea, reverse=True):
+        x, y, w, ht = cv2.boundingRect(contour)
+        if any(cv2.pointPolygonTest(other, (x+w/2, y+ht/2), False) >= 0 for other in unique):
+            continue
+        unique.append(contour)
+        if len(unique) > 5:
+            raise Unreadable()
+    return sorted(unique, key=lambda c: cv2.boundingRect(c)[1])
+
+
+def color_name(pixels):
+    rgb = np.uint8([[np.median(pixels, axis=0)]])
+    hue, sat, value = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)[0, 0]
+    if sat < 35:
+        return "하양" if value > 165 else None
+    if hue < 10 or hue >= 165:
+        return "분홍" if value > 175 and sat < 145 else "빨강"
+    if hue < 20:
+        return "주황"
+    if hue < 38:
+        return "노랑"
+    if hue < 95:
+        return "초록"
+    if hue < 130:
+        return "파랑"
+    return None
+
+
+def retry_imprint(gray, ocr, catalog, two_colors):
+    # 같은 낱알 안에서만 확대·회전한다. 임의의 글자나 저신뢰도 숫자는 검색하지 않는다.
+    marks = set()
+    for rotation in range(4):
+        sample = np.rot90(gray, rotation).copy()
+        h, w = sample.shape
+        if h > 1.5*w:
+            continue
+        crops = (sample[:, :w//2], sample[:, w//2:]) if two_colors else (sample,)
+        for crop in crops:
+            zoom = min(4, 400 / max(crop.shape))
+            enlarged = cv2.resize(crop, None, fx=zoom, fy=zoom, interpolation=cv2.INTER_CUBIC)
+            enhanced = enlarged if two_colors else cv2.createCLAHE(4, (8, 8)).apply(enlarged)
+            found = ocr.readtext(enhanced, allowlist="ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789",
+                                 min_size=10, text_threshold=0.4, low_text=0.2, canvas_size=480)
+            for _, text, score in found:
+                mark = normalize(text)
+                if (score >= .90 and len(mark) >= 3 and not mark.isdigit()
+                        and (mark in catalog.marks or mark in catalog.fragments)):
+                    marks.add(mark)
+    return next(iter(marks)) if len(marks) == 1 else None
+
+
+def appearance_clues(rgb, words, catalog, ocr):
+    items = []
+    for contour in appearance_regions(rgb):
+        x, y, w, h = cv2.boundingRect(contour)
+        roi = rgb[y:y+h, x:x+w]
+        mask = np.zeros((h, w), np.uint8)
+        cv2.drawContours(mask, [contour - np.array([x, y], np.int32)], -1, 255, cv2.FILLED)
+        mask = cv2.erode(mask, np.ones((9, 9), np.uint8), borderType=cv2.BORDER_CONSTANT, borderValue=0)
+        gray = cv2.cvtColor(roi, cv2.COLOR_RGB2GRAY)
+        masked = gray.copy()
+        masked[mask == 0] = np.median(gray[mask > 0])
+        short, long = sorted(cv2.minAreaRect(contour)[1])
+        shape = "원형" if long/short < 1.2 else "타원형" if long/short < 1.8 else "장방형"
+        halves = np.indices(mask.shape)[int(w > h)] < max(w, h)/2
+        colors = []
+        for side in (halves, ~halves):
+            color = color_name(roi[(mask > 0) & side])
+            if color and color not in colors:
+                colors.append(color)
+        if not colors:
+            continue
+        mark = imprint(contour, words, catalog)
+        if not mark:
+            # 인식된 미등록 문자열을 지워서 유사 후보로 바꾸지 않는다.
+            if len(colors) == 1 and any(len(box) == 4 and all(cv2.pointPolygonTest(contour, (float(a),float(b)), False) >= 0
+                                         for a,b in box) for box, _, _ in words):
+                continue
+            mark = retry_imprint(gray if len(colors) == 2 else masked, ocr, catalog, len(colors) == 2)
+        line = None
+        edges = cv2.Canny(masked, 35, 100)
+        segments = cv2.HoughLinesP(edges, 1, np.pi/180, int(short*.43),
+                                   minLineLength=int(short*.6), maxLineGap=3)
+        if segments is not None and len(colors) == 1:
+            for a,b,c,d in segments.reshape(-1, 4):
+                if abs(a+c-w) < .18*w and abs(b+d-h) < .18*h:
+                    line = "-"
+                    break
+        items.append(dict(shape=shape, colors=colors, imprintFront=mark, lineFront=line))
+    return items
 
 
 def imprint(contour, words, catalog):
@@ -300,7 +420,7 @@ def sanitize(data, catalog, ocr):
     if not data or len(data) > MAX_BYTES:
         raise Unreadable()
     with Image.open(io.BytesIO(data)) as source:
-        if source.format not in ("PNG","JPEG") or source.width * source.height > MAX_PIXELS:
+        if source.format not in ("PNG","JPEG","WEBP") or source.width * source.height > MAX_PIXELS:
             raise Unreadable()
         image = ImageOps.exif_transpose(source).convert("RGB")
     image.thumbnail((1600,1600))
@@ -333,6 +453,11 @@ def sanitize(data, catalog, ocr):
         if len(prefixes) > 5:
             raise Unreadable()
         return json.dumps(prefixes, ensure_ascii=False).encode("utf-8")
+    if not labels:
+        items = appearance_clues(rgb, words, catalog, ocr)
+        if items and (len(items) > 1 or not items[0]["imprintFront"] or
+                      not any(imprint(c, words, catalog) for c in pill_regions(rgb))):
+            return json.dumps({"pills": items}, ensure_ascii=False).encode("utf-8")
     clean = render_labels(labels) if labels else pill_image(rgb, words, catalog)
     output = io.BytesIO()
     clean.save(output, "PNG")

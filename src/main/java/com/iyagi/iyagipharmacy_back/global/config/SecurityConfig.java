@@ -88,6 +88,7 @@ public class SecurityConfig {
                         .requestMatchers(
                                 "/api/v1/ai/conversations",
                                 "/api/v1/ai/conversations/*",
+                                "/api/v1/ai/conversations/*/title",
                                 "/api/v1/ai/conversations/*/messages",
                                 "/api/v1/ai/conversations/*/events"
                             )

@@ -42,11 +42,7 @@ class PhotoEvidenceRepository {
         boolean pill = kind == Kind.PILL;
         String sql;
         Object[] args;
-        // 동기화 전의 빈 자료를 정상적인 후보 없음으로 안내하지 않는다.
-        String available = pill ? "pill_identified=TRUE" : "source_url IS NOT NULL";
-        if (db.queryForList("SELECT 1 FROM drug_products WHERE " + available + " LIMIT 1", Integer.class).isEmpty()) {
-            throw new PhotoIdentification.EvidenceUnavailable();
-        }
+        requireEvidence(pill);
         if (pill) {
             String mark = blank(item.imprintFront()) ? item.imprintBack() : item.imprintFront();
             if (blank(mark)) {
@@ -72,14 +68,95 @@ class PhotoEvidenceRepository {
                 var matches = new ArrayList<Clue>();
                 boolean matched = pill ? pillMatches(rows, item, matches) : labelMatches(rows, item, matches);
                 if (!matched) continue;
-                var detail = new Source("식품의약품안전처 의약품안전나라", url);
-                var sources = pill ? List.of(new Source("식약처 의약품 낱알식별 정보", PILL_SOURCE), detail) : List.of(detail);
                 cards.add(new Candidate(rows.getLong("id"), rows.getString("name"), type(rows.getString("category")),
-                        List.copyOf(matches), sources));
+                        List.copyOf(matches), sources(pill, url)));
             }
             return cards;
         };
         return db.query(SELECT + sql + " ORDER BY id", extract, args);
+    }
+
+    private void requireEvidence(boolean pill) {
+        // 동기화 전의 빈 자료를 정상적인 후보 없음으로 안내하지 않는다.
+        String available = pill ? "pill_identified=TRUE" : "source_url IS NOT NULL";
+        if (db.queryForList("SELECT 1 FROM drug_products WHERE " + available + " LIMIT 1", Integer.class).isEmpty()) {
+            throw new PhotoIdentification.EvidenceUnavailable();
+        }
+    }
+
+    // 각인이 없거나 일부만 읽힌 경우. 색상이 다르거나 양면 단서가 충돌하면 검색을 완화하지 않는다.
+    List<Candidate> similar(Item item) {
+        if (blank(item.shape()) || item.colors() == null || item.colors().isEmpty()
+                || item.colors().stream().anyMatch(PhotoEvidenceRepository::blank)
+                || !blank(item.imprintBack()) || !blank(item.lineBack())) return List.of();
+        String mark = blank(item.imprintFront()) ? "" : norm(item.imprintFront());
+        if (mark.isEmpty()) requireEvidence(true);
+        if (!mark.isEmpty() && !mark.matches("[a-z0-9]{3,8}")) return List.of();
+        String shape = item.shape().strip();
+        String related = switch (shape) {
+            case "장방형" -> "타원형";
+            case "타원형" -> "장방형";
+            default -> shape;
+        };
+        String color = item.colors().getFirst();
+        String sql = SELECT + """
+                pill_identified=TRUE AND pill_shape IN (?,?)
+                AND (pill_color1=? OR pill_color2=?)
+                ORDER BY id
+                """;
+        record Ranked(int score, Candidate card) {}
+        return db.query(sql, (ResultSetExtractor<List<Candidate>>) rows -> {
+            var best = new ArrayList<Ranked>();
+            while (rows.next()) {
+                String url = rows.getString("source_url");
+                if (!(DETAIL + rows.getString("item_code")).equals(url)) continue;
+                String actualShape = rows.getString("pill_shape");
+                var clues = new ArrayList<Clue>();
+                int score = 0;
+                for (String side : List.of("front", "back")) {
+                    String actual = rows.getString("imprint_" + side);
+                    String line = rows.getString("line_" + side);
+                    if (!blank(item.lineFront()) && !item.lineFront().equals(line)) continue;
+                    int sideScore;
+                    if (mark.isEmpty()) sideScore = blank(actual) ? 3 : 1;
+                    else if (blank(actual)) continue;
+                    else if (norm(actual).equals(mark)) sideScore = 40;
+                    else if (List.of(actual.toLowerCase(Locale.ROOT).split("\\s+")).contains(mark)) sideScore = 20;
+                    else continue;
+                    score = Math.max(score, sideScore);
+                }
+                if (score == 0) continue;
+                if (!mark.isEmpty()) clues.add(new Clue("IMPRINT", item.imprintFront()));
+                if (!blank(item.lineFront())) clues.add(new Clue("LINE", item.lineFront()));
+                if (shape.equals(actualShape)) {
+                    clues.add(new Clue("SHAPE", shape));
+                    score += 8;
+                } else if (mark.isEmpty() && item.colors().size() == 1 && blank(item.lineFront())) continue;
+                String first = rows.getString("pill_color1");
+                String second = rows.getString("pill_color2");
+                boolean compatible = true;
+                for (String observed : item.colors()) {
+                    if (!match("COLOR", observed, first, clues) && !match("COLOR", observed, second, clues)) {
+                        compatible = false;
+                        break;
+                    }
+                }
+                if (!compatible) continue;
+                if (item.colors().size() == 1 && !blank(second) && !second.equals(first)) continue;
+                if (best.size() == 5 && best.getLast().score() >= score) continue;
+                var card = new Candidate(rows.getLong("id"), rows.getString("name"), type(rows.getString("category")),
+                        List.copyOf(clues), sources(true, url));
+                best.add(new Ranked(score, card));
+                best.sort(java.util.Comparator.comparingInt(Ranked::score).reversed());
+                if (best.size() > 5) best.removeLast();
+            }
+            return best.stream().map(Ranked::card).toList();
+        }, shape, related, color, color);
+    }
+
+    private static List<Source> sources(boolean pill, String url) {
+        var detail = new Source("식품의약품안전처 의약품안전나라", url);
+        return pill ? List.of(new Source("식약처 의약품 낱알식별 정보", PILL_SOURCE), detail) : List.of(detail);
     }
 
     private static boolean pillMatches(ResultSet r, Item item, List<Clue> clues) throws SQLException {

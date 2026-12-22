@@ -10,6 +10,7 @@ public record ConversationListResponse(
     public record Item(
             long conversationId,
             String mode,
+            String title,
             OffsetDateTime updatedAt
     ) {}
 }
