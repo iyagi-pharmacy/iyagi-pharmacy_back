@@ -22,6 +22,7 @@ import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestPart;
@@ -58,6 +59,30 @@ public class UserMedicationController {
         return register(owner, profileId, request, singleImage(images));
     }
 
+    @GetMapping("/medications/{medicationId}")
+    public ApiResponse<Medication> detail(@AuthenticationPrincipal User owner, @PathVariable long medicationId) {
+        return ApiResponse.success(medications.detail(owner, medicationId));
+    }
+
+    @PutMapping(path = "/medications/{medicationId}", consumes = MediaType.APPLICATION_JSON_VALUE)
+    public ApiResponse<Medication> update(@AuthenticationPrincipal User owner, @PathVariable long medicationId,
+            @Valid @RequestBody MedicationRequest request) {
+        return update(owner, medicationId, request, null);
+    }
+
+    @PutMapping(path = "/medications/{medicationId}", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public ApiResponse<Medication> updateWithImage(@AuthenticationPrincipal User owner, @PathVariable long medicationId,
+            @Valid @RequestPart("medication") MedicationRequest request,
+            @RequestPart(name = "image", required = false) List<MultipartFile> images) {
+        return update(owner, medicationId, request, singleImage(images));
+    }
+
+    private ApiResponse<Medication> update(User owner, long medicationId, MedicationRequest request, MultipartFile image) {
+        return ApiResponse.success(medications.update(owner, medicationId, request.drugId(), request.enteredName(),
+                request.startedOn(), request.endedOn(), request.prescribedDays(), request.expiresOn(), image,
+                Boolean.TRUE.equals(request.removeImage())));
+    }
+
     private MultipartFile singleImage(List<MultipartFile> images) {
         if (images != null && images.size() > 1) {
             throw new BusinessException(ErrorCode.INVALID_MEDICATION_IMAGE);
@@ -86,5 +111,5 @@ public class UserMedicationController {
 
     public record MedicationRequest(@Positive Long drugId, @Size(max = 255) String enteredName,
             @NotNull LocalDate startedOn, LocalDate endedOn, @Positive @Max(65535) Integer prescribedDays,
-            LocalDate expiresOn) { }
+            LocalDate expiresOn, Boolean removeImage) { }
 }

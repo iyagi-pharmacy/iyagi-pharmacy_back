@@ -9,6 +9,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Objects;
 import org.springframework.core.io.Resource;
 import org.springframework.http.MediaType;
 import org.springframework.transaction.support.TransactionSynchronization;
@@ -46,6 +47,15 @@ public class UserMedicationService {
                 """).param("profileId", profileId).query(this::medication).list();
     }
 
+    public Medication detail(User owner, long medicationId) {
+        return jdbc.sql(MEDICATIONS + """
+                JOIN medication_profiles p ON p.id = m.profile_id
+                WHERE m.id = :medicationId AND p.owner_user_id = :ownerId AND m.status <> 'DELETED'
+                """).param("medicationId", medicationId).param("ownerId", owner.getId())
+                .query(this::medication).optional()
+                .orElseThrow(() -> new BusinessException(ErrorCode.MEDICATION_NOT_FOUND));
+    }
+
     private Medication medication(ResultSet rs, int row) throws SQLException {
         long id = rs.getLong("id");
         return new Medication(id, rs.getLong("profile_id"),
@@ -75,6 +85,44 @@ public class UserMedicationService {
                 startedOn, endedOn, prescribedDays, expiresOn, "ACTIVE", imageUrl(medicationId, imageKey));
     }
 
+    @Transactional
+    public Medication update(User owner, long medicationId, Long drugId, String enteredName, LocalDate startedOn,
+            LocalDate endedOn, Integer prescribedDays, LocalDate expiresOn, MultipartFile image, boolean removeImage) {
+        var current = jdbc.sql("""
+                SELECT m.image_storage_key
+                FROM user_medications m JOIN medication_profiles p ON p.id = m.profile_id
+                WHERE m.id = :medicationId AND p.owner_user_id = :ownerId AND m.status <> 'DELETED'
+                FOR UPDATE
+                """).param("medicationId", medicationId).param("ownerId", owner.getId())
+                .query((rs, row) -> new CurrentImage(rs.getString("image_storage_key"))).optional()
+                .orElseThrow(() -> new BusinessException(ErrorCode.MEDICATION_NOT_FOUND));
+        if (removeImage && image != null) {
+            throw new BusinessException(ErrorCode.INVALID_MEDICATION_IMAGE);
+        }
+        String manualName = validateInput(drugId, enteredName, startedOn, endedOn);
+        drugName(drugId, ErrorCode.INVALID_INPUT);
+        String imageKey = current.key();
+        if (removeImage) {
+            imageKey = null;
+        } else if (image != null) {
+            imageKey = storeImage(image);
+        }
+
+        jdbc.sql("""
+                UPDATE user_medications
+                SET drug_id = :drugId, entered_name = :enteredName, started_on = :startedOn,
+                    ended_on = :endedOn, prescribed_days = :prescribedDays, expires_on = :expiresOn,
+                    image_storage_key = :imageKey
+                WHERE id = :medicationId
+                """).param("medicationId", medicationId).param("drugId", drugId).param("enteredName", manualName)
+                .param("startedOn", startedOn).param("endedOn", endedOn).param("prescribedDays", prescribedDays)
+                .param("expiresOn", expiresOn).param("imageKey", imageKey).update();
+        if (current.key() != null && !Objects.equals(current.key(), imageKey)) {
+            removeImageAfterCommit(current.key());
+        }
+        return detail(owner, medicationId);
+    }
+
     private String validateInput(Long drugId, String enteredName, LocalDate startedOn, LocalDate endedOn) {
         String manualName = enteredName == null || enteredName.isBlank() ? null : enteredName.strip();
         if ((drugId == null) == (manualName == null) || endedOn != null && endedOn.isBefore(startedOn)) {
@@ -89,6 +137,19 @@ public class UserMedicationService {
                 .param("drugId", drugId).query(String.class).optional()
                 .orElseThrow(() -> new BusinessException(notFound));
     }
+
+    private void removeImageAfterCommit(String key) {
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCompletion(int status) {
+                if (status == STATUS_COMMITTED) {
+                    storage.delete(key);
+                }
+            }
+        });
+    }
+
+    private record CurrentImage(String key) { }
 
     public ImageFile image(User owner, long medicationId) {
         String key = jdbc.sql("""

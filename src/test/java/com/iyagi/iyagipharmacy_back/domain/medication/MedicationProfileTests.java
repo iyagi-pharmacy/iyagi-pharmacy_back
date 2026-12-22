@@ -3,12 +3,14 @@ package com.iyagi.iyagipharmacy_back.domain.medication;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.nullValue;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.when;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.authentication;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -35,6 +37,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.core.io.ByteArrayResource;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
@@ -310,6 +313,116 @@ class MedicationProfileTests {
 
         verify(storage).delete(key);
         assertThat(medications.list(owner, profileId)).isEmpty();
+    }
+
+    @Test
+    void detailAndUpdateKeepProfileAndPhotoAndClearOptionalValues() throws Exception {
+        User owner = user("내 이름");
+        var ownerAuth = auth(owner, User.Role.CONSUMER);
+        var otherAuth = auth(user("다른 회원"), User.Role.CONSUMER);
+        long profileId = profiles.list(owner).getFirst().profileId();
+        LocalDate start = LocalDate.of(2026, 12, 22);
+        var image = sampleImage();
+        String key = "medication-images/current.png";
+        when(storage.store(image, "medication-images"))
+                .thenReturn(new StoredFile(key, "medicine.png", "image/png", image.getSize()));
+        var medication = medications.register(owner, profileId, null, "기존 약", start, start.plusDays(4),
+                5, start.plusMonths(2), image);
+        long id = medication.medicationId();
+        String path = "/api/medications/{medicationId}";
+        String request = """
+                {"enteredName":"수정한 약","startedOn":"2026-12-22","endedOn":null,
+                 "prescribedDays":null,"expiresOn":null,"profileId":-1}
+                """;
+
+        mvc.perform(get(path, id).with(ownerAuth)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.enteredName").value("기존 약"));
+        mvc.perform(get(path, id).with(otherAuth)).andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value("MEDICATION_NOT_FOUND"));
+        mvc.perform(put(path, id).with(otherAuth).with(csrf()).contentType(MediaType.APPLICATION_JSON).content(request))
+                .andExpect(status().isNotFound()).andExpect(jsonPath("$.code").value("MEDICATION_NOT_FOUND"));
+        mvc.perform(put(path, id).with(ownerAuth).contentType(MediaType.APPLICATION_JSON).content(request))
+                .andExpect(status().isForbidden());
+        mvc.perform(put(path, id).with(ownerAuth).with(csrf()).contentType(MediaType.APPLICATION_JSON).content("""
+                        {"enteredName":"잘못된 종료일","startedOn":"2026-12-22","endedOn":"2026-12-21"}
+                        """))
+                .andExpect(status().isBadRequest());
+        assertThat(medications.detail(owner, id)).isEqualTo(medication);
+
+        mvc.perform(put(path, id).with(ownerAuth).with(csrf()).contentType(MediaType.APPLICATION_JSON).content(request))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.profileId").value(profileId))
+                .andExpect(jsonPath("$.data.enteredName").value("수정한 약"))
+                .andExpect(jsonPath("$.data.endedOn").value(nullValue()))
+                .andExpect(jsonPath("$.data.prescribedDays").value(nullValue()))
+                .andExpect(jsonPath("$.data.expiresOn").value(nullValue()))
+                .andExpect(jsonPath("$.data.imageUrl").value(medication.imageUrl()));
+        mvc.perform(get(path, id).with(ownerAuth)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.enteredName").value("수정한 약"));
+        verify(storage, never()).delete(key);
+        medications.delete(owner, id);
+        mvc.perform(get(path, id).with(ownerAuth)).andExpect(status().isNotFound());
+        mvc.perform(put(path, id).with(ownerAuth).with(csrf()).contentType(MediaType.APPLICATION_JSON).content(request))
+                .andExpect(status().isNotFound());
+    }
+
+    @Test
+    void replacesAndRemovesImagesAfterCommitAndPreservesOriginalOnFailure() throws Exception {
+        User owner = user("내 이름");
+        var ownerAuth = auth(owner, User.Role.CONSUMER);
+        long profileId = profiles.list(owner).getFirst().profileId();
+        LocalDate start = LocalDate.of(2026, 12, 22);
+        var original = sampleImage();
+        var replacement = sampleImage();
+        var rollback = sampleImage();
+        String oldKey = "medication-images/original.png";
+        String newKey = "medication-images/replacement.png";
+        String rollbackKey = "medication-images/rollback.png";
+        when(storage.store(original, "medication-images"))
+                .thenReturn(new StoredFile(oldKey, "medicine.png", "image/png", original.getSize()));
+        when(storage.store(replacement, "medication-images"))
+                .thenReturn(new StoredFile(newKey, "medicine.png", "image/png", replacement.getSize()));
+        when(storage.store(rollback, "medication-images"))
+                .thenReturn(new StoredFile(rollbackKey, "medicine.png", "image/png", rollback.getSize()));
+        var medication = medications.register(owner, profileId, null, "기존 약", start, null, null, null, original);
+        long id = medication.medicationId();
+        String path = "/api/medications/{medicationId}";
+        String remove = """
+                {"enteredName":"약","startedOn":"2026-12-22","removeImage":true}
+                """;
+        mvc.perform(multipart(HttpMethod.PUT, path, id).file(medicationPart(remove)).file(replacement)
+                        .with(ownerAuth).with(csrf()))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("INVALID_MEDICATION_IMAGE"));
+
+        transactions.executeWithoutResult(status -> {
+            medications.update(owner, id, null, "롤백할 약", start, null, null, null, rollback, false);
+            status.setRollbackOnly();
+        });
+        verify(storage).delete(rollbackKey);
+        verify(storage, never()).delete(oldKey);
+        assertThat(medications.detail(owner, id)).isEqualTo(medication);
+        assertThat(jdbc.queryForObject("SELECT image_storage_key FROM user_medications WHERE id = ?",
+                String.class, id)).isEqualTo(oldKey);
+
+        mvc.perform(multipart(HttpMethod.PUT, path, id).file(medicationPart("""
+                        {"enteredName":"교체한 약","startedOn":"2026-12-22"}
+                        """)).file(replacement).with(ownerAuth).with(csrf()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.imageUrl").value(medication.imageUrl()));
+        assertThat(jdbc.queryForObject("SELECT image_storage_key FROM user_medications WHERE id = ?",
+                String.class, id)).isEqualTo(newKey);
+        verify(storage).delete(oldKey);
+
+        mvc.perform(put(path, id).with(ownerAuth).with(csrf()).contentType(MediaType.APPLICATION_JSON).content(remove))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.imageUrl").value(nullValue()));
+        verify(storage).delete(newKey);
+        mvc.perform(get(medication.imageUrl()).with(ownerAuth)).andExpect(status().isNotFound());
+    }
+
+    private MockMultipartFile medicationPart(String content) {
+        return new MockMultipartFile("medication", "", "application/json",
+                content.getBytes(java.nio.charset.StandardCharsets.UTF_8));
     }
 
     private MockMultipartFile sampleImage() throws Exception {
