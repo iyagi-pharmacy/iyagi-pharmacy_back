@@ -27,8 +27,7 @@ public record SignupRequest(
         @NotNull Gender gender,
         @NotBlank
         // 010은 11자리, 기존 01X 식별번호는 10~11자리를 받는다.
-        @Pattern(regexp = "(?:010[0-9]{8}|01[16789][0-9]{7,8}|010-[0-9]{4}-[0-9]{4}|01[16789]-[0-9]{3,4}-[0-9]{4})",
-                message = "010은 11자리, 011·016·017·018·019는 10~11자리 휴대전화 번호를 입력해 주세요.")
+        @Pattern(regexp = SignupRequest.PHONE_PATTERN, message = SignupRequest.PHONE_MESSAGE)
         String phoneNumber,
         @NotBlank @Size(max = 20) String regionCode,
         // 이메일 코드 확인 후 발급받은 일회용 가입 증명이다.
@@ -36,6 +35,10 @@ public record SignupRequest(
         // 동의가 두 건인지 여기서 확인하고, 서로 다른 필수 유형인지는 서비스에서 확인한다.
         @NotNull @Size(min = 2, max = 2) List<@NotNull @Valid Consent> consents
 ) {
+    public static final String PHONE_PATTERN =
+            "(?:010[0-9]{8}|01[16789][0-9]{7,8}|010-[0-9]{4}-[0-9]{4}|01[16789]-[0-9]{3,4}-[0-9]{4})";
+    public static final String PHONE_MESSAGE =
+            "010은 11자리, 011·016·017·018·019는 10~11자리 휴대전화 번호를 입력해 주세요.";
 
     /** 사용자가 동의한 약관 종류와 가입 시점에 표시한 문서 버전이다. */
     public record Consent(

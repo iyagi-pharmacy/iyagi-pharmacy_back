@@ -23,12 +23,14 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
 
 import com.iyagi.iyagipharmacy_back.domain.auth.service.SignupEmailVerificationService;
 import com.iyagi.iyagipharmacy_back.domain.auth.service.SignupMailSender;
 import com.iyagi.iyagipharmacy_back.domain.region.entity.Region;
 import com.iyagi.iyagipharmacy_back.domain.region.repository.RegionRepository;
 import jakarta.persistence.EntityManager;
+import jakarta.servlet.http.Cookie;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
 import java.nio.file.Files;
@@ -51,6 +53,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
+import org.springframework.http.HttpMethod;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -81,6 +84,7 @@ class SignupApiTests {
     private static final String TERMS_OF_SERVICE = "TERMS_OF_SERVICE";
     private static final String PRIVACY_COLLECTION_USE = "PRIVACY_COLLECTION_USE";
     private static final String PASSWORD = "Signup-Test-Password42!";
+    private static final String PROFILE_URL = "/api/auth/me/profile";
     private static final JsonMapper JSON = JsonMapper.builder().build();
 
     // 실제 업로드 경로 대신 테스트가 끝나면 정리되는 임시 디렉터리를 사용한다.
@@ -437,6 +441,92 @@ class SignupApiTests {
 
         assertThat(stored).doesNotExist();
         assertAccountNotSaved();
+    }
+
+    /** 프로필 수정 후 현재 사용자 조회와 사진 응답에 새 값이 반영되는지 확인한다. */
+    @Test
+    void updatesProfileAndReplacesPhoto() throws Exception {
+        regions.save(new Region("11680", "강남구", "11", "서울특별시"));
+        signupMultipart(photo("jpeg")).andExpect(status().isCreated());
+        Cookie cookie = loginForProfile();
+        entityManager.flush();
+        String originalKey = imageKey();
+
+        // 본인의 닉네임을 그대로 보내고 사진을 생략해도 다른 항목은 수정할 수 있다.
+        mvc.perform(multipart(HttpMethod.PUT, PROFILE_URL).file(profile(loginId, "11680"))
+                        .cookie(cookie).with(csrf()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.phoneNumber").value("01098765432"))
+                .andExpect(jsonPath("$.data.regionCode").value("11680"));
+        assertThat(imageKey()).isEqualTo(originalKey);
+
+        MockMultipartFile replacement = photo("png");
+        mvc.perform(multipart(HttpMethod.PUT, PROFILE_URL).file(profile("수정닉네임", "11680"))
+                        .file(replacement).cookie(cookie).with(csrf()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.nickname").value("수정닉네임"));
+        String replacementKey = imageKey();
+        assertThat(replacementKey).isNotEqualTo(originalKey);
+        assertThat(storageRoot.resolve(originalKey)).exists();
+        entityManager.clear();
+        mvc.perform(get("/api/auth/me").cookie(cookie))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.nickname").value("수정닉네임"))
+                .andExpect(jsonPath("$.data.phoneNumber").value("01098765432"))
+                .andExpect(jsonPath("$.data.regionCode").value("11680"));
+        mvc.perform(get("/api/auth/me/profile-image").cookie(cookie))
+                .andExpect(status().isOk())
+                .andExpect(content().bytes(replacement.getBytes()));
+
+        TestTransaction.flagForRollback();
+        TestTransaction.end();
+        assertThat(storageRoot.resolve(replacementKey)).doesNotExist();
+    }
+
+    /** 인증·CSRF·입력 검증 실패 시 기존 프로필을 보존한다. */
+    @Test
+    void rejectsInvalidProfileUpdates() throws Exception {
+        signupMultipart().andExpect(status().isCreated());
+        Cookie cookie = loginForProfile();
+        entityManager.flush();
+        String takenNickname = "taken-" + loginId.substring("signup-test-".length());
+        jdbc.update("""
+                insert into users (login_id, email, full_name, nickname, phone_number, role)
+                values (?, ?, '테스트', ?, '01012345678', 'CONSUMER')
+                """, takenNickname, takenNickname + "@example.test", takenNickname);
+
+        mvc.perform(multipart(HttpMethod.PUT, PROFILE_URL).file(profile("새닉네임", "11560")).with(csrf()))
+                .andExpect(status().isUnauthorized());
+        mvc.perform(multipart(HttpMethod.PUT, PROFILE_URL).file(profile("새닉네임", "11560")).cookie(cookie))
+                .andExpect(status().isForbidden());
+        mvc.perform(multipart(HttpMethod.PUT, PROFILE_URL).file(profile("새닉네임", "99999"))
+                        .cookie(cookie).with(csrf()))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("AUTH_011"));
+        mvc.perform(multipart(HttpMethod.PUT, PROFILE_URL).file(profile(takenNickname, "11560"))
+                        .cookie(cookie).with(csrf()))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("AUTH_004"));
+        var fake = new MockMultipartFile("profileImage", "fake.png", "image/png", new byte[]{1, 2, 3});
+        mvc.perform(multipart(HttpMethod.PUT, PROFILE_URL).file(profile("새닉네임", "11560")).file(fake)
+                        .cookie(cookie).with(csrf()))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("AUTH_003"));
+        mvc.perform(get("/api/auth/me").cookie(cookie))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.nickname").value(loginId))
+                .andExpect(jsonPath("$.data.phoneNumber").value("01012345678"))
+                .andExpect(jsonPath("$.data.regionCode").value("11560"));
+    }
+
+    private Cookie loginForProfile() throws Exception {
+        return mvc.perform(post("/api/auth/login").contentType(MediaType.APPLICATION_JSON)
+                        .content(JSON.writeValueAsBytes(Map.of(
+                                "loginId", loginId, "password", PASSWORD, "autoLogin", false))))
+                .andExpect(status().isOk()).andReturn().getResponse().getCookie("IYAGI_SESSION");
+    }
+
+    private MockMultipartFile profile(String nickname, String regionCode) {
+        return new MockMultipartFile("profile", "", MediaType.APPLICATION_JSON_VALUE,
+                JSON.writeValueAsBytes(Map.of("nickname", nickname, "phoneNumber", "010-9876-5432",
+                        "regionCode", regionCode)));
     }
 
     /** 파일명과 MIME 유형이 PNG여도 실제 사진이 아니면 회원 저장 없이 거절되는지 확인한다. */

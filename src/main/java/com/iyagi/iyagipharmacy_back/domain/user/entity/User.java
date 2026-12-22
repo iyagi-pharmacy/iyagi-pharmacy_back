@@ -94,6 +94,13 @@ public class User {
         this.profileImageStorageKey = storageKey;
     }
 
+    /** 서버에서 검증한 마이페이지 수정 값을 반영한다. */
+    public void updateProfile(String nickname, String phoneNumber, String regionCode) {
+        this.nickname = nickname;
+        this.phoneNumber = phoneNumber;
+        this.regionCode = regionCode;
+    }
+
     /** 로그인 응답에 필요한 계정 식별 정보만 제공한다. */
     public Long getId() { return id; }
     public String getLoginId() { return loginId; }
@@ -101,6 +108,7 @@ public class User {
     public String getNickname() { return nickname; }
     public String getFullName() { return fullName; }
     public String getEmail() { return email; }
+    public String getPhoneNumber() { return phoneNumber; }
     public String getProfileImageStorageKey() { return profileImageStorageKey; }
     public String getRegionCode() { return regionCode; }
     public LocalDate getBirthDate() { return birthDate; }

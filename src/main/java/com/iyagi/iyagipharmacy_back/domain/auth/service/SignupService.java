@@ -147,7 +147,7 @@ public class SignupService {
     }
 
     /** 앞뒤나 글자 사이에 공백이 있으면 입력을 거절하고, 통과한 문자열을 그대로 사용한다. */
-    private String validateNickname(String input) {
+    static String validateNickname(String input) {
         if (input == null || input.isEmpty() || input.codePointCount(0, input.length()) > 50
                 || WHITESPACE.matcher(input).find()) {
             throw new BusinessException(ErrorCode.INVALID_NICKNAME);
@@ -186,11 +186,22 @@ public class SignupService {
                 if (key.equals(User.EMAIL_UNIQUE) || constraint.contains(User.EMAIL_UNIQUE + "_index_")) {
                     throw new BusinessException(ErrorCode.SIGNUP_DUPLICATE_EMAIL);
                 }
-                if (key.equals(User.NICKNAME_UNIQUE) || constraint.contains(User.NICKNAME_UNIQUE + "_index_")) {
+                if (isDuplicateNickname(exception)) {
                     throw new BusinessException(ErrorCode.SIGNUP_DUPLICATE_NICKNAME);
                 }
             }
             throw exception;
         }
+    }
+
+    /** 가입과 프로필 수정이 동시에 닉네임을 선점할 때 같은 중복 오류로 처리한다. */
+    static boolean isDuplicateNickname(DataIntegrityViolationException exception) {
+        if (!(exception.getCause() instanceof ConstraintViolationException violation)
+                || violation.getConstraintName() == null) {
+            return false;
+        }
+        String constraint = violation.getConstraintName().toLowerCase(Locale.ROOT);
+        return constraint.substring(constraint.lastIndexOf('.') + 1).equals(User.NICKNAME_UNIQUE)
+                || constraint.contains(User.NICKNAME_UNIQUE + "_index_");
     }
 }
