@@ -2,6 +2,7 @@ package com.iyagi.iyagipharmacy_back.domain.consultation.service;
 
 import com.iyagi.iyagipharmacy_back.domain.consultation.dto.ConsultationCard;
 import com.iyagi.iyagipharmacy_back.domain.consultation.dto.ConsultationMessageRequest;
+import com.iyagi.iyagipharmacy_back.domain.drug.service.InteractionService;
 import com.iyagi.iyagipharmacy_back.domain.consultation.dto.ConsultationMessageResponse;
 import com.iyagi.iyagipharmacy_back.domain.consultation.dto.ConversationDetailResponse;
 import com.iyagi.iyagipharmacy_back.domain.consultation.dto.ConversationListResponse;
@@ -42,19 +43,22 @@ public class ConsultationService {
     private final ApplicationEventPublisher eventPublisher;
     private final PhotoFiles photos;
     private final PhotoSelection selection;
+    private final InteractionConsultation interactions;
 
     public ConsultationService(
             JdbcTemplate jdbc,
             ObjectMapper objectMapper,
             ApplicationEventPublisher eventPublisher,
             PhotoFiles photos,
-            PhotoSelection selection
+            PhotoSelection selection,
+            InteractionConsultation interactions
     ) {
         this.jdbc = jdbc;
         this.objectMapper = objectMapper;
         this.eventPublisher = eventPublisher;
         this.photos = photos;
         this.selection = selection;
+        this.interactions = interactions;
     }
 
     // 상담 생성
@@ -182,12 +186,7 @@ public class ConsultationService {
                 // 카드가 있는 메시지는 상세 응답의 results에도 담고, 원래 메시지 ID를 보존한다.
                 if (entry.results() != null) {
                     for (ConsultationCard card : entry.results()) {
-                        results.add(new ConversationDetailResponse.ResultCard(
-                                entry.messageId(), card.title(), card.description(),
-                                card.sourceName(), card.sourceUrl(), card.productId(),
-                                card.precautions(), card.directions(), card.adverseEffects(),
-                                card.name(), card.type(), card.matchedClues(), card.sources()
-                        ));
+                        results.add(new ConversationDetailResponse.ResultCard(entry.messageId(), card));
                     }
                 }
             }
@@ -240,7 +239,7 @@ public class ConsultationService {
                 break;
             }
             // 사진 상담의 일반 질문에는 대화만 전달하고 품목 참조는 명시적인 후보 선택을 거친다.
-            if (photo != "PHOTO".equals(entry.mode())) continue;
+            if ("INTERACTION".equals(entry.mode()) || photo != "PHOTO".equals(entry.mode())) continue;
             var candidates = photo || entry.results() == null || !"ASSISTANT".equals(entry.role())
                     ? List.<ConversationTurn.Candidate>of()
                     : entry.results().stream().map(c -> new ConversationTurn.Candidate(c.productId(), c.title())).toList();
@@ -318,7 +317,9 @@ public class ConsultationService {
         requireOwner(userId, conversationId);
 
         boolean photo = request.mode() == ConsultationMode.PHOTO;
-        if ((!photo && (request.fileId() != null || request.selectedProductId() != null))
+        boolean interaction = request.mode() == ConsultationMode.INTERACTION;
+        if ((!interaction && request.productIds() != null)
+                || (!photo && (request.fileId() != null || request.selectedProductId() != null))
                 || (request.fileId() != null && request.selectedProductId() != null)) {
             throw new BusinessException(ErrorCode.INVALID_INPUT);
         }
@@ -341,10 +342,12 @@ public class ConsultationService {
         );
 
         // 같은 방에서 전송을 재시도하면 새 작업을 발행하지 않고 최초 접수 결과를 돌려준다.
-        if (photo) {
+        var ids = request.productIds() == null ? null : InteractionService.orderedIds(request.productIds());
+        if (photo || interaction) {
             for (var entry : history) {
                 if (!"USER".equals(entry.get("role")) || !request.clientMessageId().equals(entry.get("clientMessageId"))) continue;
                 if (!request.mode().name().equals(entry.get("mode")) || !request.text().equals(entry.get("text"))
+                        || !Objects.equals(ids, InteractionConsultation.idsOf(entry))
                         || !Objects.equals(request.fileId(), number(entry.get("fileId")))
                         || !Objects.equals(request.selectedProductId(), number(entry.get("requestedProductId")))) {
                     throw new BusinessException(ErrorCode.INVALID_INPUT);
@@ -385,6 +388,7 @@ public class ConsultationService {
         // 명시적으로 요청한 값과 이전 질문에서 이어받은 값을 구분해 재전송 시에도 같은 응답을 준다.
         if (selected != null) question.put("selectedProductId", selected.productId());
         if (request.selectedProductId() != null) question.put("requestedProductId", request.selectedProductId());
+        var context = interaction ? interactions.resolve(ids, history, question) : null;
         history.add(question);
 
         saveHistory(conversationId, history);
@@ -396,7 +400,7 @@ public class ConsultationService {
         // 현재 트랜잭션에 질문 접수 이벤트를 등록한다.
         // 실제 SSE 전송은 이 메서드의 DB 변경이 커밋된 뒤 시작한다.
         eventPublisher.publishEvent(
-                new ConsultationReplyWorker.MessageAccepted(conversationId, jobId, request.text(), userId, request.fileId(), selected)
+                new ConsultationReplyWorker.MessageAccepted(conversationId, jobId, request.text(), userId, request.fileId(), selected, context)
         );
 
         return new ConsultationMessageResponse(jobId, message);
@@ -476,6 +480,11 @@ public class ConsultationService {
         var question = unfinishedQuestion(history, jobId);
         if (question == null) {
             return false;
+        }
+
+        // 최종 카드와 접수 당시의 임시 판정을 중복 저장하지 않는다.
+        if (cards.stream().anyMatch(card -> "INTERACTION".equals(card.type()))) {
+            question.remove("interactionResult");
         }
 
         // 답변은 질문과 jobId를 공유하지만, 독립된 메시지이므로 새 messageId를 부여한다.

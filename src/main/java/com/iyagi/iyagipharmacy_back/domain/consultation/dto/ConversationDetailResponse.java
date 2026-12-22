@@ -1,5 +1,6 @@
 package com.iyagi.iyagipharmacy_back.domain.consultation.dto;
 
+import com.fasterxml.jackson.annotation.JsonUnwrapped;
 import java.time.OffsetDateTime;
 import java.util.List;
 
@@ -27,19 +28,5 @@ public record ConversationDetailResponse(
     public record Attachment(String fileName) {}
 
     // 어떤 답변에서 나온 카드인지 알 수 있도록 메시지 ID와 공식 출처를 함께 반환한다.
-    public record ResultCard(
-            long messageId,
-            String title,
-            String description,
-            String sourceName,
-            String sourceUrl,
-            Long productId,
-            String precautions,
-            String directions,
-            String adverseEffects,
-            String name,
-            String type,
-            List<ConsultationCard.Clue> matchedClues,
-            List<ConsultationCard.Source> sources
-    ) {}
+    public record ResultCard(long messageId, @JsonUnwrapped ConsultationCard card) {}
 }
