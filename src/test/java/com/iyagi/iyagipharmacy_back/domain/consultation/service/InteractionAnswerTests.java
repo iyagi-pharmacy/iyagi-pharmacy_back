@@ -19,7 +19,9 @@ class InteractionAnswerTests {
     private final Product first = new Product(11, "품목가", "제조사", "공식 URL", List.of(shared), List.of(
             new Excerpt(1, Field.interactions, "성분가 관련 주의 원문"),
             new Excerpt(2, Field.directions, "복용 지시"),
-            new Excerpt(3, Field.precautions, "별개 주의 원문")));
+            new Excerpt(3, Field.precautions, "별개 주의 원문"),
+            new Excerpt(4, Field.precautions, "2시간 간격으로 복용"),
+            new Excerpt(5, Field.interactions, "투여를 중단한다")));
     private final Product second = new Product(22, "품목나", "제조사", "공식 URL", List.of(shared),
             List.of(new Excerpt(1, Field.effects, "효능 원문")));
     private final InteractionResult result = new InteractionResult(InteractionResult.Result.NO_RULE_FOUND,
@@ -37,6 +39,21 @@ class InteractionAnswerTests {
                 new Citation(1, 3, "별개 주의 원문"), new Citation(3, 1, "효능 원문"))) {
             assertThat(answer.render(new InteractionPlan(InteractionTopic.OVERVIEW, List.of(invalid))))
                     .isEqualTo(answer.render(null)).doesNotContain(invalid.quote());
+        }
+    }
+
+    @Test
+    void rejectsUnsafeLabelInstructionsAndMalformedResponsesAsAWhole() {
+        var quote = new Citation(1, 3, "별개 주의 원문");
+        for (var plan : List.of(
+                new InteractionPlan(null, List.of()),
+                new InteractionPlan(InteractionTopic.PRECAUTIONS, null),
+                new InteractionPlan(InteractionTopic.PRECAUTIONS, List.of(quote, quote, quote, quote)),
+                new InteractionPlan(InteractionTopic.PRECAUTIONS, List.of(new Citation(1, 4, "2시간 간격으로 복용"))),
+                new InteractionPlan(InteractionTopic.PRECAUTIONS, List.of(new Citation(1, 5, "투여를 중단한다"))),
+                new InteractionPlan(InteractionTopic.PRECAUTIONS, List.of(quote, new Citation(1, 1, null))),
+                new InteractionPlan(InteractionTopic.INTERVAL, List.of(quote)))) {
+            assertThat(answer.render(plan)).isEqualTo(answer.render(null));
         }
     }
 

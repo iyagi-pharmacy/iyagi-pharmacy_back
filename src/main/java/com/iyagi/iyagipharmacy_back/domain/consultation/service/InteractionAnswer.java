@@ -12,10 +12,15 @@ import com.iyagi.iyagipharmacy_back.domain.drug.dto.InteractionResult.Result;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 /** 모델은 답변 주제와 문단을 고르고, 판정·수치·인용문은 서버의 공식 자료에서만 구성한다. */
 final class InteractionAnswer {
+    // 허가 문단 안의 용량·간격이나 약 변경 지시가 개별 복약 지시처럼 전달되는 것을 방지한다.
+    private static final Pattern DOSING = Pattern.compile(
+            "(?i)\\d+(?:[.,]\\d+)?\\s*(?:시간|분\\s*(?:간격|후|전)|일|회|정|캡슐|밀리그램|마이크로그램|밀리리터|mg|mcg|ml|㎎)"
+                    + "|(?:복용|투여|처방|용량).{0,20}(?:중단|중지|증량|감량|변경)");
     private final List<Product> products;
     private final List<Medicine> medicines;
     private final InteractionResult result;
@@ -44,8 +49,8 @@ final class InteractionAnswer {
         this.medicines = List.copyOf(inputs);
     }
 
-    SymptomModel.InteractionEvidenceInput input(boolean followUp) {
-        return new SymptomModel.InteractionEvidenceInput(medicines, result, followUp);
+    SymptomModel.InteractionEvidenceInput input(boolean followUp, List<InteractionConsultation.Exchange> history) {
+        return new SymptomModel.InteractionEvidenceInput(medicines, result, followUp, history);
     }
 
     private static boolean mentions(String text, Product other) {
@@ -65,7 +70,7 @@ final class InteractionAnswer {
             case UNDETERMINED -> pair + "의 DUR 자료가 부족해 병용 여부를 판단할 수 없습니다. 두 약의 포장이나 처방전을 약사에게 보여 주세요.";
         };
         String fallback = verdict + (result.result() == Result.RULE_MATCHED ? "\n" + result.reason() : "");
-        if (plan == null || plan.topic() == null || plan.citations() == null || plan.citations().size() > 3) {
+        if (plan == null || !plan.validStructure()) {
             return fallback;
         }
         String quotes = verifiedQuotes(plan);
@@ -127,12 +132,12 @@ final class InteractionAnswer {
     private String verifiedQuotes(InteractionPlan plan) {
         var lines = new LinkedHashSet<String>();
         for (var pick : plan.citations()) {
-            if (pick == null || pick.medicine() < 1 || pick.medicine() > medicines.size()) return null;
+            if (pick.medicine() > medicines.size()) return null;
             var medicine = medicines.get(pick.medicine() - 1);
             // 문단 번호는 품목마다 다시 시작한다. 부분 인용이나 부정 표현 삭제를 허용하지 않는다.
             var excerpt = medicine.excerpts().stream()
                     .filter(e -> e.number() == pick.number() && e.text().equals(pick.quote())).findFirst();
-            if (excerpt.isEmpty()) return null;
+            if (excerpt.isEmpty() || DOSING.matcher(excerpt.get().text()).find()) return null;
             var field = excerpt.get().field();
             boolean warning = field == Field.interactions || field == Field.precautions;
             boolean valid = switch (plan.topic()) {
