@@ -19,11 +19,20 @@ public final class DrugImportCommand {
     private DrugImportCommand() {}
 
     public static void run(String[] args) {
-        if (args.length != 3) {
+        boolean dur = args.length > 1 && "--dur".equals(args[1]);
+        if (dur && args.length != 4) {
+            throw new IllegalArgumentException("--import-drugs --dur <YYYY-MM-DD> <병용금기 전체 JSON 디렉터리>");
+        }
+        if (!dur && args.length != 3) {
             throw new IllegalArgumentException("--import-drugs <e약은요.json> <품목허가상세.json> 또는 --import-drugs --pills-only <낱알전체.json>");
         }
         var db = new DriverManagerDataSource(System.getenv("DB_URL"), System.getenv("DB_USERNAME"),
                 System.getenv("DB_PASSWORD"));
+        if (dur) {
+            int count = DurImport.importPages(db, java.time.LocalDate.parse(args[2]), new File(args[3]));
+            System.out.printf("DUR 병용금기 규칙 %d개 적재 완료%n", count);
+            return;
+        }
         if ("--pills-only".equals(args[1])) {
             var pills = readItems(new File(args[2]), "ITEM_SEQ");
             int matched = importPills(db, pills);
