@@ -68,6 +68,9 @@ public class MedicationPushSubscriptionService {
         // 발송 동안 같은 행을 잠가 계정 재등록·해제와 테스트 발송이 겹치지 않게 한다.
         var result = gateway.send(subscription.endpoint(), subscription.p256dh(), subscription.auth(), TEST_PAYLOAD);
         if (result == PushResult.EXPIRED) deactivate(subscriptionId);
+        if (result == PushResult.REJECTED || result == PushResult.RETRYABLE) {
+            throw new BusinessException(ErrorCode.WEB_PUSH_SEND_FAILED);
+        }
         return result;
     }
 
@@ -81,7 +84,7 @@ public class MedicationPushSubscriptionService {
                 .optional().orElseThrow(() -> new BusinessException(ErrorCode.WEB_PUSH_SUBSCRIPTION_NOT_FOUND));
     }
 
-    private void deactivate(long subscriptionId) {
+    void deactivate(long subscriptionId) {
         jdbc.sql("""
                 UPDATE web_push_subscriptions
                 SET is_active = FALSE, subscription_version = subscription_version + 1 WHERE id = :id

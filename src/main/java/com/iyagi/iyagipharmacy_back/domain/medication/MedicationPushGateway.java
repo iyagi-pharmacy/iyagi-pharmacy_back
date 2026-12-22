@@ -42,8 +42,12 @@ public class MedicationPushGateway {
         this.requests = configure(this.publicKey, privateKey.strip(), subject.strip());
     }
 
+    boolean configured() {
+        return requests != null;
+    }
+
     public String publicKey() {
-        if (requests == null) throw new BusinessException(ErrorCode.WEB_PUSH_UNAVAILABLE);
+        if (!configured()) throw new BusinessException(ErrorCode.WEB_PUSH_UNAVAILABLE);
         return publicKey;
     }
 
@@ -69,12 +73,17 @@ public class MedicationPushGateway {
             if (status == 404 || status == 410) return PushResult.EXPIRED;
             if (status >= 200 && status < 300) return PushResult.ACCEPTED;
             log.warn("Web Push provider rejected a request with status {}", status);
+            return status == 408 || status == 429 || status >= 500 ? PushResult.RETRYABLE : PushResult.REJECTED;
         } catch (InterruptedException exception) {
             Thread.currentThread().interrupt();
-        } catch (GeneralSecurityException | IOException | JoseException | IllegalArgumentException exception) {
-            log.warn("Web Push request failed ({})", exception.getClass().getSimpleName());
+            return PushResult.RETRYABLE;
+        } catch (IOException exception) {
+            log.warn("Web Push transport failed ({})", exception.getClass().getSimpleName());
+            return PushResult.RETRYABLE;
+        } catch (GeneralSecurityException | JoseException | IllegalArgumentException exception) {
+            log.warn("Could not prepare Web Push request ({})", exception.getClass().getSimpleName());
+            return PushResult.REJECTED;
         }
-        throw new BusinessException(ErrorCode.WEB_PUSH_SEND_FAILED);
     }
 
     private PushRequestFactory configure(String publicKey, String privateKey, String subject) {
@@ -105,7 +114,7 @@ public class MedicationPushGateway {
         }
     }
 
-    enum PushResult { ACCEPTED, EXPIRED }
+    enum PushResult { ACCEPTED, EXPIRED, RETRYABLE, REJECTED }
 
     record Payload(String title, String body, String url) { }
 
