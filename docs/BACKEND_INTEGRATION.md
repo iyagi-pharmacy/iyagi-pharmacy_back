@@ -400,6 +400,10 @@ POST   /api/medications/{medicationId}/reminders
 PATCH  /api/reminders/{reminderId}
 ```
 
+복용약 사진 기능 배포 전에는 백엔드가 사용하는 MySQL에 [053 복용약 사진 저장 키 SQL](sql/053-medication-image.sql)을 한 번 적용한다. `user_medications.image_storage_key`가 이미 존재하면 컬럼 추가는 건너뛴다. 이 컬럼은 첨부 파일의 비공개 저장 키를 보관한다. 기존 복용약과 사진 없이 등록한 복용약은 `NULL`이며 화면에서 기본 이미지를 표시한다.
+
+복용약 등록은 사진 없이 기존 JSON 요청을 지원한다. 사진을 첨부하려면 동일한 POST 경로에 `multipart/form-data`로 복용약 JSON을 담은 `medication` 파트와 선택적 `image` 파일 파트(JPG 또는 PNG 한 장, 최대 5 MB)를 전송한다. 등록과 목록 응답의 `imageUrl`은 첨부 사진이 있으면 `/api/medications/{medicationId}/image`, 없으면 `null`이다. 사진 조회는 복용약 소유자에게 허용한다.
+
 요일은 프론트의 배열 또는 서버의 `weekdays_mask` 중 하나로 계약을 확정한다. 시간대와 현지 시각을 함께 저장하고 `next_trigger_at`은 서버에서 계산한다.
 
 ### 공식 약 정보·AI

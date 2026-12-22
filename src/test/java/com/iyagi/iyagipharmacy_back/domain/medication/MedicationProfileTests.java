@@ -2,17 +2,26 @@ package com.iyagi.iyagipharmacy_back.domain.medication;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.nullValue;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.authentication;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.iyagi.iyagipharmacy_back.domain.user.entity.User;
 import com.iyagi.iyagipharmacy_back.domain.user.repository.UserRepository;
+import com.iyagi.iyagipharmacy_back.global.storage.FileStorageService;
+import com.iyagi.iyagipharmacy_back.global.storage.StoredFile;
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayOutputStream;
 import java.time.LocalDate;
+import javax.imageio.ImageIO;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CyclicBarrier;
@@ -25,7 +34,11 @@ import org.junit.jupiter.params.provider.EnumSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.core.io.ByteArrayResource;
 import org.springframework.http.MediaType;
+import org.springframework.mock.web.MockMultipartFile;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
@@ -48,6 +61,8 @@ class MedicationProfileTests {
     @Autowired UserRepository users;
     @Autowired MedicationProfileService profiles;
     @Autowired UserMedicationService medications;
+    @Autowired TransactionTemplate transactions;
+    @MockitoBean FileStorageService storage;
 
     @BeforeEach
     void createProfileTable() {
@@ -70,6 +85,7 @@ class MedicationProfileTests {
                     prescribed_days INT,
                     expires_on DATE,
                     status VARCHAR(24) NOT NULL,
+                    image_storage_key VARCHAR(512),
                     CHECK (ended_on IS NULL OR ended_on >= started_on),
                     CHECK (drug_id IS NOT NULL OR (entered_name IS NOT NULL AND LENGTH(TRIM(entered_name)) > 0))
                 )
@@ -169,7 +185,8 @@ class MedicationProfileTests {
                         .content(longTerm))
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.data.enteredName").value("혈압약"))
-                .andExpect(jsonPath("$.data.endedOn").value(nullValue()));
+                .andExpect(jsonPath("$.data.endedOn").value(nullValue()))
+                .andExpect(jsonPath("$.data.imageUrl").value(nullValue()));
 
         mvc.perform(get(path, selfId).with(ownerAuth)).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.length()").value(1))
@@ -221,9 +238,9 @@ class MedicationProfileTests {
         long familyId = profiles.addFamily(owner, "가족", MedicationProfileService.FamilyRelationship.PARENT).profileId();
         LocalDate startedOn = LocalDate.of(2026, 12, 22);
         long medicationId = medications.register(owner, familyId, null, "삭제할 약", startedOn,
-                null, null, null).medicationId();
+                null, null, null, null).medicationId();
         long otherMedicationId = medications.register(owner, familyId, null, "유지할 약", startedOn,
-                null, null, null).medicationId();
+                null, null, null, null).medicationId();
         String path = "/api/medications/{medicationId}";
 
         mvc.perform(delete(path, medicationId).with(csrf())).andExpect(status().isUnauthorized());
@@ -239,6 +256,66 @@ class MedicationProfileTests {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.length()").value(1))
                 .andExpect(jsonPath("$.data[0].medicationId").value(otherMedicationId));
+    }
+
+    @Test
+    void storesOptionalMedicationImageAndRestrictsDownloadToOwner() throws Exception {
+        User owner = user("내 이름");
+        var ownerAuth = auth(owner, User.Role.CONSUMER);
+        var otherAuth = auth(user("다른 회원"), User.Role.CONSUMER);
+        long profileId = profiles.list(owner).getFirst().profileId();
+        var image = sampleImage();
+        String key = "medication-images/medicine.png";
+        when(storage.store(image, "medication-images"))
+                .thenReturn(new StoredFile(key, "medicine.png", "image/png", image.getSize()));
+        when(storage.load(key)).thenReturn(new ByteArrayResource(image.getBytes()));
+        var request = new MockMultipartFile("medication", "", "application/json", """
+                {"enteredName":"사진 첨부 약","startedOn":"2026-12-22"}
+                """.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        var invalid = new MockMultipartFile("image", "fake.png", "image/png", new byte[]{1, 2, 3});
+        String path = PROFILES + "/{profileId}/medications";
+
+        mvc.perform(multipart(path, profileId).file(request).file(invalid).with(ownerAuth).with(csrf()))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("INVALID_MEDICATION_IMAGE"));
+        mvc.perform(multipart(path, profileId).file(request).file(image).with(ownerAuth).with(csrf()))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.imageUrl").isString());
+        var medication = medications.list(owner, profileId).getFirst();
+        assertThat(medication.imageUrl()).isEqualTo("/api/medications/" + medication.medicationId() + "/image");
+        mvc.perform(get(medication.imageUrl()).with(otherAuth)).andExpect(status().isNotFound());
+        mvc.perform(get(medication.imageUrl()).with(ownerAuth)).andExpect(status().isOk())
+                .andExpect(content().contentType(MediaType.IMAGE_PNG))
+                .andExpect(content().bytes(image.getBytes()));
+        mvc.perform(get(path, profileId).with(ownerAuth)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[0].imageUrl").value(medication.imageUrl()));
+        medications.delete(owner, medication.medicationId());
+        mvc.perform(get(medication.imageUrl()).with(ownerAuth)).andExpect(status().isNotFound());
+    }
+
+    @Test
+    void removesUploadedFileWhenMedicationRegistrationRollsBack() throws Exception {
+        User owner = user("내 이름");
+        long profileId = profiles.list(owner).getFirst().profileId();
+        var image = sampleImage();
+        String key = "medication-images/rollback.png";
+        when(storage.store(image, "medication-images"))
+                .thenReturn(new StoredFile(key, "medicine.png", "image/png", image.getSize()));
+
+        transactions.executeWithoutResult(status -> {
+            medications.register(owner, profileId, null, "롤백할 약", LocalDate.of(2026, 12, 22),
+                    null, null, null, image);
+            status.setRollbackOnly();
+        });
+
+        verify(storage).delete(key);
+        assertThat(medications.list(owner, profileId)).isEmpty();
+    }
+
+    private MockMultipartFile sampleImage() throws Exception {
+        var bytes = new ByteArrayOutputStream();
+        ImageIO.write(new BufferedImage(1, 1, BufferedImage.TYPE_INT_RGB), "png", bytes);
+        return new MockMultipartFile("image", "medicine.png", "image/png", bytes.toByteArray());
     }
 
     private User user(String fullName) {
