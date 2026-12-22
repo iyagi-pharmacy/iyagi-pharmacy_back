@@ -84,10 +84,10 @@ class PickupChatTests {
         jdbc.update("DELETE FROM pharmacies");
         jdbc.update("DELETE FROM users");
         jdbc.update("""
-                INSERT INTO users (id, email, full_name, nickname, age, gender, phone_number, region_code, role)
-                VALUES (1, 'consumer@example.test', '소비자', 'consumer', 30, 'OTHER', '01000000000',
+                INSERT INTO users (id, email, full_name, nickname, birth_date, gender, phone_number, region_code, role)
+                VALUES (1, 'consumer@example.test', '소비자', 'consumer', '1998-06-08', 'OTHER', '01000000000',
                     '30200', 'CONSUMER'),
-                       (2, 'staff@example.test', '약사', 'staff', 30, 'OTHER', '01000000001',
+                       (2, 'staff@example.test', '약사', 'staff', '1998-06-08', 'OTHER', '01000000001',
                     '30200', 'PHARMACY_STAFF')
                 """);
         jdbc.update("INSERT INTO pharmacies VALUES (1, 2, '한빛약국')");

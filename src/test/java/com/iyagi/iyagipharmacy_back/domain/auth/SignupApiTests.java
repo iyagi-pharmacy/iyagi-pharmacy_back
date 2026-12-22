@@ -5,6 +5,8 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.when;
 import com.iyagi.iyagipharmacy_back.domain.auth.service.NaverOAuthClient;
 import com.iyagi.iyagipharmacy_back.domain.auth.service.GoogleOAuthClient;
+import java.time.LocalDate;
+import java.time.ZoneId;
 import java.net.URI;
 import java.util.concurrent.ThreadLocalRandom;
 import org.springframework.mock.web.MockHttpSession;
@@ -18,13 +20,17 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.options;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
 
 import com.iyagi.iyagipharmacy_back.domain.auth.service.SignupEmailVerificationService;
 import com.iyagi.iyagipharmacy_back.domain.auth.service.SignupMailSender;
 import com.iyagi.iyagipharmacy_back.domain.region.entity.Region;
 import com.iyagi.iyagipharmacy_back.domain.region.repository.RegionRepository;
 import jakarta.persistence.EntityManager;
+import jakarta.servlet.http.Cookie;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
 import java.nio.file.Files;
@@ -47,6 +53,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
+import org.springframework.http.HttpMethod;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -77,6 +84,7 @@ class SignupApiTests {
     private static final String TERMS_OF_SERVICE = "TERMS_OF_SERVICE";
     private static final String PRIVACY_COLLECTION_USE = "PRIVACY_COLLECTION_USE";
     private static final String PASSWORD = "Signup-Test-Password42!";
+    private static final String PROFILE_URL = "/api/auth/me/profile";
     private static final JsonMapper JSON = JsonMapper.builder().build();
 
     // 실제 업로드 경로 대신 테스트가 끝나면 정리되는 임시 디렉터리를 사용한다.
@@ -363,8 +371,11 @@ class SignupApiTests {
     @ValueSource(ints = {1, 120})
     void acceptsAgeBoundsAndNormalizesPhone(int age) throws Exception {
         Map<String, Object> request = validRequest();
-        request.put("age", age);
+        LocalDate birthDate = LocalDate.now(ZoneId.of("Asia/Seoul")).minusYears(age);
+        request.put("birthDate", birthDate.toString());
         signup(request).andExpect(status().isCreated());
+        assertThat(jdbc.queryForObject("select birth_date from users where login_id = ?", LocalDate.class, loginId))
+                .isEqualTo(birthDate);
         assertThat(jdbc.queryForObject("select phone_number from users where login_id = ?", String.class, loginId))
                 .isEqualTo("01012345678");
     }
@@ -405,12 +416,117 @@ class SignupApiTests {
         Path stored = storageRoot.resolve(key);
         assertThat(Files.readAllBytes(stored)).isEqualTo(photo.getBytes());
 
+        // 가입 때 저장한 사진은 로그인한 본인만 조회할 수 있다.
+        String imageUrl = "/api/auth/me/profile-image";
+        mvc.perform(get(imageUrl)).andExpect(status().isUnauthorized());
+        var login = mvc.perform(post("/api/auth/login").contentType(MediaType.APPLICATION_JSON)
+                        .content(JSON.writeValueAsBytes(Map.of(
+                                "loginId", loginId, "password", PASSWORD, "autoLogin", false))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.profileImageUrl").value(imageUrl))
+                .andReturn().getResponse();
+        var cookie = login.getCookie("IYAGI_SESSION");
+        mvc.perform(get("/api/auth/me").cookie(cookie))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.profileImageUrl").value(imageUrl));
+        mvc.perform(get(imageUrl).cookie(cookie))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(content().contentType("image/" + format))
+                .andExpect(content().bytes(photo.getBytes()));
+
         // 테스트 중간에 트랜잭션을 끝내 완료 콜백이 실행된 바로 다음 상태를 확인한다.
         TestTransaction.flagForRollback();
         TestTransaction.end();
 
         assertThat(stored).doesNotExist();
         assertAccountNotSaved();
+    }
+
+    /** 프로필 수정 후 현재 사용자 조회와 사진 응답에 새 값이 반영되는지 확인한다. */
+    @Test
+    void updatesProfileAndReplacesPhoto() throws Exception {
+        regions.save(new Region("11680", "강남구", "11", "서울특별시"));
+        signupMultipart(photo("jpeg")).andExpect(status().isCreated());
+        Cookie cookie = loginForProfile();
+        entityManager.flush();
+        String originalKey = imageKey();
+
+        // 본인의 닉네임을 그대로 보내고 사진을 생략해도 다른 항목은 수정할 수 있다.
+        mvc.perform(multipart(HttpMethod.PUT, PROFILE_URL).file(profile(loginId, "11680"))
+                        .cookie(cookie).with(csrf()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.phoneNumber").value("01098765432"))
+                .andExpect(jsonPath("$.data.regionCode").value("11680"));
+        assertThat(imageKey()).isEqualTo(originalKey);
+
+        MockMultipartFile replacement = photo("png");
+        mvc.perform(multipart(HttpMethod.PUT, PROFILE_URL).file(profile("수정닉네임", "11680"))
+                        .file(replacement).cookie(cookie).with(csrf()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.nickname").value("수정닉네임"));
+        String replacementKey = imageKey();
+        assertThat(replacementKey).isNotEqualTo(originalKey);
+        assertThat(storageRoot.resolve(originalKey)).exists();
+        entityManager.clear();
+        mvc.perform(get("/api/auth/me").cookie(cookie))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.nickname").value("수정닉네임"))
+                .andExpect(jsonPath("$.data.phoneNumber").value("01098765432"))
+                .andExpect(jsonPath("$.data.regionCode").value("11680"));
+        mvc.perform(get("/api/auth/me/profile-image").cookie(cookie))
+                .andExpect(status().isOk())
+                .andExpect(content().bytes(replacement.getBytes()));
+
+        TestTransaction.flagForRollback();
+        TestTransaction.end();
+        assertThat(storageRoot.resolve(replacementKey)).doesNotExist();
+    }
+
+    /** 인증·CSRF·입력 검증 실패 시 기존 프로필을 보존한다. */
+    @Test
+    void rejectsInvalidProfileUpdates() throws Exception {
+        signupMultipart().andExpect(status().isCreated());
+        Cookie cookie = loginForProfile();
+        entityManager.flush();
+        String takenNickname = "taken-" + loginId.substring("signup-test-".length());
+        jdbc.update("""
+                insert into users (login_id, email, full_name, nickname, phone_number, role)
+                values (?, ?, '테스트', ?, '01012345678', 'CONSUMER')
+                """, takenNickname, takenNickname + "@example.test", takenNickname);
+
+        mvc.perform(multipart(HttpMethod.PUT, PROFILE_URL).file(profile("새닉네임", "11560")).with(csrf()))
+                .andExpect(status().isUnauthorized());
+        mvc.perform(multipart(HttpMethod.PUT, PROFILE_URL).file(profile("새닉네임", "11560")).cookie(cookie))
+                .andExpect(status().isForbidden());
+        mvc.perform(multipart(HttpMethod.PUT, PROFILE_URL).file(profile("새닉네임", "99999"))
+                        .cookie(cookie).with(csrf()))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("AUTH_011"));
+        mvc.perform(multipart(HttpMethod.PUT, PROFILE_URL).file(profile(takenNickname, "11560"))
+                        .cookie(cookie).with(csrf()))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("AUTH_004"));
+        var fake = new MockMultipartFile("profileImage", "fake.png", "image/png", new byte[]{1, 2, 3});
+        mvc.perform(multipart(HttpMethod.PUT, PROFILE_URL).file(profile("새닉네임", "11560")).file(fake)
+                        .cookie(cookie).with(csrf()))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("AUTH_003"));
+        mvc.perform(get("/api/auth/me").cookie(cookie))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.nickname").value(loginId))
+                .andExpect(jsonPath("$.data.phoneNumber").value("01012345678"))
+                .andExpect(jsonPath("$.data.regionCode").value("11560"));
+    }
+
+    private Cookie loginForProfile() throws Exception {
+        return mvc.perform(post("/api/auth/login").contentType(MediaType.APPLICATION_JSON)
+                        .content(JSON.writeValueAsBytes(Map.of(
+                                "loginId", loginId, "password", PASSWORD, "autoLogin", false))))
+                .andExpect(status().isOk()).andReturn().getResponse().getCookie("IYAGI_SESSION");
+    }
+
+    private MockMultipartFile profile(String nickname, String regionCode) {
+        return new MockMultipartFile("profile", "", MediaType.APPLICATION_JSON_VALUE,
+                JSON.writeValueAsBytes(Map.of("nickname", nickname, "phoneNumber", "010-9876-5432",
+                        "regionCode", regionCode)));
     }
 
     /** 파일명과 MIME 유형이 PNG여도 실제 사진이 아니면 회원 저장 없이 거절되는지 확인한다. */
@@ -568,7 +684,8 @@ class SignupApiTests {
         var cookie = login.getCookie("IYAGI_SESSION");
         assertThat(cookie).isNotNull();
         mvc.perform(get("/api/auth/me").cookie(cookie)).andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.loginId").value(loginId));
+                .andExpect(jsonPath("$.data.loginId").value(loginId))
+                .andExpect(jsonPath("$.data.birthDate").value("1998-06-08"));
     }
 
     private String signupAttempt(MockHttpSession browser, String provider) throws Exception {
@@ -649,7 +766,7 @@ class SignupApiTests {
     /** 누락 시 가입을 거절해야 하는 JSON 필드 목록이다. */
     private static Stream<String> requiredFields() {
         return Stream.of("loginId", "password", "email", "fullName", "nickname",
-                "age", "gender", "phoneNumber", "regionCode", "emailVerificationToken", "consents");
+                "birthDate", "gender", "phoneNumber", "regionCode", "emailVerificationToken", "consents");
     }
 
     /** 필수 약관을 한 종류씩 보내는 테스트에 사용하는 입력 목록이다. */
@@ -659,6 +776,7 @@ class SignupApiTests {
 
     /** 비밀번호 구성, 이름, 나이, 국내 휴대전화의 잘못된 입력 예시다. */
     private static Stream<Arguments> invalidSignupInputs() {
+        LocalDate today = LocalDate.now(ZoneId.of("Asia/Seoul"));
         return Stream.of(
                 Arguments.of("password", "lowercase!123"),
                 Arguments.of("password", "UPPERCASE!123"),
@@ -667,9 +785,12 @@ class SignupApiTests {
                 Arguments.of("password", "Short!"),
                 Arguments.of("fullName", " 김 "),
                 Arguments.of("fullName", "김１"),
-                Arguments.of("age", 0),
-                Arguments.of("age", 121),
-                Arguments.of("age", 25.5),
+                Arguments.of("birthDate", today.plusDays(1).toString()),
+                Arguments.of("birthDate", today.minusYears(1).plusDays(1).toString()),
+                Arguments.of("birthDate", today.minusYears(121).toString()),
+                Arguments.of("birthDate", "19980228"),
+                Arguments.of("birthDate", 19980228),
+                Arguments.of("birthDate", "1998-02-30"),
                 Arguments.of("phoneNumber", "01212345678"),
                 Arguments.of("phoneNumber", "01512345678"),
                 Arguments.of("phoneNumber", "011123456"),
@@ -692,7 +813,7 @@ class SignupApiTests {
                 "email", email,
                 "fullName", "가입테스트",
                 "nickname", loginId,
-                "age", 25,
+                "birthDate", "1998-06-08",
                 "gender", "OTHER",
                 "phoneNumber", "010-1234-5678",
                 "regionCode", "11560",

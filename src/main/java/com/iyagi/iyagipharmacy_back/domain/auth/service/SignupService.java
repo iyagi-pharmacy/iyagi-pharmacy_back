@@ -13,6 +13,8 @@ import com.iyagi.iyagipharmacy_back.domain.user.repository.SocialAccountReposito
 import com.iyagi.iyagipharmacy_back.domain.auth.dto.SocialIdentity;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.format.DateTimeParseException;
 import java.util.Locale;
 import java.util.regex.Pattern;
 import org.hibernate.exception.ConstraintViolationException;
@@ -72,6 +74,16 @@ public class SignupService {
         String email = SignupEmailVerificationService.normalizeEmail(request.email());
         String fullName = request.fullName().strip();
         String nickname = validateNickname(request.nickname());
+        LocalDate birthDate;
+        try {
+            birthDate = LocalDate.parse(request.birthDate());
+        } catch (DateTimeParseException exception) {
+            throw new BusinessException(ErrorCode.INVALID_INPUT);
+        }
+        int age = User.ageInKorea(birthDate);
+        if (age < 1 || age > 120) {
+            throw new BusinessException(ErrorCode.INVALID_INPUT);
+        }
         // 가입 화면에서 내려준 현존 시·군·구 코드만 저장한다.
         String regionCode = request.regionCode().strip();
         if (!regionCode.matches("[0-9]{5}") || !regions.existsById(regionCode)) {
@@ -104,7 +116,7 @@ public class SignupService {
 
         // 비밀번호 원문 대신 해시를 저장하고, 사용자 PK를 기준으로 약관 동의를 연결한다.
         User user = new User(loginId, email, passwordEncoder.encode(request.password()),
-                fullName, nickname, request.age().byteValue(), request.gender(),
+                fullName, nickname, birthDate, request.gender(),
                 request.phoneNumber().replace("-", ""), regionCode);
         saveUser(user);
         // 소셜 계정 연결도 가입 트랜잭션에 포함해 연결에 실패하면 새 회원 저장까지 롤백한다.
@@ -135,7 +147,7 @@ public class SignupService {
     }
 
     /** 앞뒤나 글자 사이에 공백이 있으면 입력을 거절하고, 통과한 문자열을 그대로 사용한다. */
-    private String validateNickname(String input) {
+    static String validateNickname(String input) {
         if (input == null || input.isEmpty() || input.codePointCount(0, input.length()) > 50
                 || WHITESPACE.matcher(input).find()) {
             throw new BusinessException(ErrorCode.INVALID_NICKNAME);
@@ -174,11 +186,22 @@ public class SignupService {
                 if (key.equals(User.EMAIL_UNIQUE) || constraint.contains(User.EMAIL_UNIQUE + "_index_")) {
                     throw new BusinessException(ErrorCode.SIGNUP_DUPLICATE_EMAIL);
                 }
-                if (key.equals(User.NICKNAME_UNIQUE) || constraint.contains(User.NICKNAME_UNIQUE + "_index_")) {
+                if (isDuplicateNickname(exception)) {
                     throw new BusinessException(ErrorCode.SIGNUP_DUPLICATE_NICKNAME);
                 }
             }
             throw exception;
         }
+    }
+
+    /** 가입과 프로필 수정이 동시에 닉네임을 선점할 때 같은 중복 오류로 처리한다. */
+    static boolean isDuplicateNickname(DataIntegrityViolationException exception) {
+        if (!(exception.getCause() instanceof ConstraintViolationException violation)
+                || violation.getConstraintName() == null) {
+            return false;
+        }
+        String constraint = violation.getConstraintName().toLowerCase(Locale.ROOT);
+        return constraint.substring(constraint.lastIndexOf('.') + 1).equals(User.NICKNAME_UNIQUE)
+                || constraint.contains(User.NICKNAME_UNIQUE + "_index_");
     }
 }

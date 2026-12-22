@@ -11,6 +11,9 @@ import com.iyagi.iyagipharmacy_back.domain.user.repository.UserRepository;
 import com.iyagi.iyagipharmacy_back.domain.user.repository.SocialAccountRepository;
 import jakarta.persistence.EntityManager;
 import jakarta.servlet.http.Cookie;
+import java.time.LocalDate;
+import java.time.Period;
+import java.time.ZoneId;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.Map;
@@ -54,7 +57,7 @@ class LoginApiTests {
     @BeforeEach
     void prepareUser() {
         users.save(new User(loginId, loginId + "@example.test", passwords.encode("Password!123"),
-                "테스트사용자", loginId, (byte) 25, User.Gender.OTHER, "01012345678", "11560"));
+                "테스트사용자", loginId, LocalDate.of(1998, 6, 8), User.Gender.OTHER, "01012345678", "11560"));
     }
 
     /** 일반 세션의 쿠키와 현재 사용자 조회, 로그아웃 후 만료 처리를 확인한다. */
@@ -66,6 +69,7 @@ class LoginApiTests {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.role").value("CONSUMER"))
                 .andExpect(jsonPath("$.data.fullName").value("테스트사용자"))
+                .andExpect(jsonPath("$.data.email").value(loginId + "@example.test"))
                 .andExpect(jsonPath("$.data.regionCode").value("11560"))
                 .andReturn().getResponse();
         Cookie cookie = login.getCookie("IYAGI_SESSION");
@@ -78,7 +82,15 @@ class LoginApiTests {
         mvc.perform(get("/api/auth/me").cookie(cookie))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.loginId").value(loginId))
-                .andExpect(jsonPath("$.data.regionCode").value("11560"));
+                .andExpect(jsonPath("$.data.email").value(loginId + "@example.test"))
+                .andExpect(jsonPath("$.data.profileImageUrl").value(org.hamcrest.Matchers.nullValue()))
+                .andExpect(jsonPath("$.data.regionCode").value("11560"))
+                .andExpect(jsonPath("$.data.birthDate").value("1998-06-08"))
+                .andExpect(jsonPath("$.data.age").value(Period.between(LocalDate.of(1998, 6, 8),
+                        LocalDate.now(ZoneId.of("Asia/Seoul"))).getYears()));
+        mvc.perform(get("/api/auth/me/profile-image").cookie(cookie))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value("PROFILE_IMAGE_NOT_FOUND"));
         mvc.perform(get("/api/staff/reservations").cookie(cookie))
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.code").value("FORBIDDEN"));
