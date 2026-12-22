@@ -18,6 +18,8 @@ class PhotoReader {
     PhotoClues extract(byte[] original) {
         // 사진 종류를 판별하기 전에도 개인정보가 있을 수 있어 모든 사진에 전처리를 적용한다.
         var sanitized = redactor.sanitize(original);
+        // 낱알별로 분리한 단서는 원본이나 OCR 문자열을 모델에 보내지 않고 공식 DB에서 대조한다.
+        if (!sanitized.pills().isEmpty()) return new PhotoClues(PhotoClues.Kind.PILL, sanitized.pills());
         // 포장 앞면의 짧은 이름은 모델이 제형이나 함량을 추정하지 않도록 직접 대조한다.
         if (!sanitized.prefixes().isEmpty()) {
             return new PhotoClues(PhotoClues.Kind.PACKAGE, sanitized.prefixes().stream()

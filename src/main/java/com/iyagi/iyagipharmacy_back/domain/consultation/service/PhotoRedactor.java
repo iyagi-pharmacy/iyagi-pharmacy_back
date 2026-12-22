@@ -34,7 +34,11 @@ class PhotoRedactor {
 
     static final class Unreadable extends RuntimeException {}
 
-    record Sanitized(byte[] png, List<String> prefixes) {}
+    record Sanitized(byte[] png, List<String> prefixes, List<PhotoClues.Item> pills) {
+        Sanitized(byte[] png, List<String> prefixes) { this(png, prefixes, List.of()); }
+    }
+
+    private record PillData(List<PhotoClues.Item> pills) {}
 
     Sanitized sanitize(byte[] input) {
         if (!slot.tryAcquire()) throw new IllegalStateException("사진 분석이 진행 중입니다.");
@@ -107,6 +111,21 @@ class PhotoRedactor {
 
     Sanitized decode(byte[] data, boolean local) throws IOException {
         // 로컬 OCR만 JSON을 반환할 수 있다. 기존 외부 실행 파일은 PNG만 허용한다.
+        if (local && data.length > 0 && data[0] == '{') {
+            if (data.length > 2048) throw new IOException();
+            var pills = json.readValue(data, PillData.class).pills();
+            if (pills == null || pills.isEmpty() || pills.size() > 5) throw new IOException();
+            for (var pill : pills) {
+                if (pill == null || pill.shape() == null || !pill.shape().matches("원형|타원형|장방형")
+                        || pill.colors() == null || pill.colors().isEmpty() || pill.colors().size() > 2
+                        || pill.colors().stream().anyMatch(c -> c == null || !c.matches("하양|분홍|빨강|주황|노랑|초록|파랑"))
+                        || (pill.imprintFront() != null && !pill.imprintFront().matches("[A-Z0-9]{1,8}"))
+                        || (pill.lineFront() != null && !"-".equals(pill.lineFront()))
+                        || pill.lineBack() != null || pill.imprintBack() != null || pill.productName() != null
+                        || pill.strength() != null || pill.manufacturer() != null) throw new IOException();
+            }
+            return new Sanitized(null, List.of(), pills);
+        }
         if (local && data.length > 0 && data[0] == '[') {
             if (data.length > 1024) throw new IOException();
             var prefixes = json.readValue(data, String[].class);

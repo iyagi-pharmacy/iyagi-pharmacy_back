@@ -2,6 +2,7 @@ package com.iyagi.iyagipharmacy_back.domain.consultation.service;
 
 import com.iyagi.iyagipharmacy_back.domain.consultation.dto.ConsultationCard.Clue;
 import com.iyagi.iyagipharmacy_back.domain.consultation.dto.ConsultationCard.Source;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import org.springframework.stereotype.Service;
@@ -51,6 +52,7 @@ public class PhotoIdentification {
         }
         // 여러 품목의 단서를 합치거나 임의로 일부 후보만 보여주지 않는다.
         if (clues.items().size() > 5) return tooMany(clues.imageType());
+        if (clues.imageType() == PhotoClues.Kind.PILL) return searchPills(clues.items());
         var cards = new LinkedHashMap<Long, Candidate>();
         boolean searchable = false;
         for (var item : clues.items()) {
@@ -66,6 +68,61 @@ public class PhotoIdentification {
             return new Result(Status.NO_MATCH, "공식 자료와 일치하는 후보를 찾지 못했어요. " + guidance(clues.imageType()) + " 불확실하면 약사에게 확인해 주세요.", List.of());
         }
         return new Result(Status.CANDIDATES, "사진만으로 확정할 수 없어요. 아래 후보 중 일치하는 품목을 선택해 주세요. 불확실하면 약사에게 확인해 주세요.",
+                List.copyOf(cards.values()));
+    }
+
+    private Result searchPills(List<PhotoClues.Item> items) {
+        record Group(int position, int priority, List<Candidate> cards) {}
+        var groups = new ArrayList<Group>();
+        boolean searchable = false;
+        boolean ambiguous = false;
+        for (int i = 0; i < items.size(); i++) {
+            var item = items.get(i);
+            if (!evidence.searchable(PhotoClues.Kind.PILL, item)) continue;
+            searchable = true;
+            if (items.indexOf(item) != i) continue;
+            boolean marked = (item.imprintFront() != null && !item.imprintFront().isBlank())
+                    || (item.imprintBack() != null && !item.imprintBack().isBlank());
+            var exact = marked ? evidence.find(PhotoClues.Kind.PILL, item) : List.<Candidate>of();
+            if (exact.size() > 5) {
+                ambiguous = true;
+                continue;
+            }
+            if (!exact.isEmpty()) {
+                groups.add(new Group(i + 1, 3, exact));
+            } else {
+                var similar = evidence.similar(item);
+                if (!similar.isEmpty()) groups.add(new Group(i + 1, marked ? 2 : 1, similar));
+            }
+        }
+        if (!searchable) return unreadable();
+        if (groups.isEmpty()) {
+            if (ambiguous) return tooMany(PhotoClues.Kind.PILL);
+            return new Result(Status.NO_MATCH, "공식 자료와 일치하는 후보를 찾지 못했어요. "
+                    + guidance(PhotoClues.Kind.PILL), List.of());
+        }
+        groups.sort(java.util.Comparator.comparingInt(Group::priority).reversed());
+        var cards = new LinkedHashMap<Long, Candidate>();
+        // 같은 우선순위에서는 한 낱알의 결과가 다른 낱알을 밀어내지 않도록 번갈아 표시한다.
+        for (int priority = 3; priority >= 1; priority--) {
+            for (int rank = 0; rank < 5 && cards.size() < 5; rank++) {
+                for (var group : groups) {
+                    if (group.priority() != priority || group.cards().size() <= rank || cards.size() == 5) continue;
+                    var card = group.cards().get(rank);
+                    var matches = new ArrayList<Clue>();
+                    if (items.size() > 1) matches.add(new Clue("PILL", "낱알 " + group.position()));
+                    if (priority < 3) matches.add(new Clue("SIMILAR", priority == 2 ? "유사 후보" : "외형 유사 후보"));
+                    matches.addAll(card.matchedClues());
+                    cards.putIfAbsent(card.productId(), new Candidate(card.productId(), card.name(), card.type(),
+                            List.copyOf(matches), card.sources()));
+                }
+            }
+        }
+        String note = groups.stream().anyMatch(group -> group.priority() < 3)
+                ? "유사 후보는 외형이나 일부 각인이 비슷한 품목의 예시로, 최대 5개만 표시해요. 동일한 약이라는 뜻은 아니에요."
+                : "사진만으로 확정할 수 없어요. 양면 각인과 포장 정보를 대조해 주세요.";
+        if (items.size() > 1) note += " 같은 단서는 묶어서 표시하며 일부 낱알은 결과가 없을 수 있어요.";
+        return new Result(Status.CANDIDATES, note + " 사진 결과만으로 복용하지 말고 약사에게 확인해 주세요.",
                 List.copyOf(cards.values()));
     }
 

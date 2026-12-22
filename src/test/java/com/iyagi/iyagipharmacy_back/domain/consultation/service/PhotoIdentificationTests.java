@@ -71,6 +71,40 @@ class PhotoIdentificationTests {
     }
 
     @Test
+    void ranksLocalPillCluesSeparatelyAndKeepsOnlyFiveOfficialExamples() throws Exception {
+        for (int i = 4; i < 12; i++) insert(i, "예시" + i, "P" + i, "A", "분홍");
+        db.update("UPDATE drug_products SET pill_shape='장방형' WHERE id>=4");
+        db.update("UPDATE drug_products SET imprint_back=NULL WHERE id=11");
+        var pink = new Item(null, null, "장방형", List.of("분홍"), null, null, null, null, null);
+        var result = identify(Kind.PILL, pink, pink);
+        assertThat(result.cards()).hasSize(5);
+        assertThat(result.cards().getFirst().productId()).isEqualTo(11L);
+        assertThat(result.cards()).allSatisfy(card -> assertThat(card.matchedClues())
+                .contains(new Clue("SIMILAR", "외형 유사 후보"), new Clue("COLOR", "분홍")));
+        assertThat(result.message()).contains("복용하지");
+
+        insert(12, "두 색 캡슐", "HANA ETI", null, "초록");
+        db.update("UPDATE drug_products SET pill_shape='장방형', pill_color2='노랑' WHERE id=12");
+        var redactor = spy(new PhotoRedactor("local", db, new tools.jackson.databind.json.JsonMapper()));
+        var raw = """
+                {"pills":[{"shape":"원형","colors":["하양"]},
+                          {"shape":"장방형","colors":["노랑","초록"],"imprintFront":"HANA"}]}
+                """.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        doReturn(redactor.decode(raw, true)).when(redactor).sanitize(image);
+        var chat = mock(ChatClient.class);
+        var actual = new PhotoIdentification(files, new PhotoReader(chat, redactor),
+                new PhotoEvidenceRepository(db)).identify(7,81);
+        assertThat(actual.cards().getFirst().productId()).isEqualTo(12L);
+        assertThat(actual.cards().getFirst().matchedClues()).contains(new Clue("IMPRINT","HANA"),
+                new Clue("PILL","낱알 2"), new Clue("SIMILAR","유사 후보"));
+        verifyNoInteractions(chat);
+        assertThatThrownBy(() -> redactor.decode(raw, false)).isInstanceOf(java.io.IOException.class);
+        assertThatThrownBy(() -> redactor.decode("""
+                {"pills":[{"shape":"원형","colors":["하양"],"imprintFront":"private-id"}]}
+                """.getBytes(), true)).isInstanceOf(java.io.IOException.class);
+    }
+
+    @Test
     void returnsOfficialCandidatesWithObservedCluesOnly() {
         var result = identify(Kind.PILL, pill("AB", "하양"));
         assertThat(result.status()).isEqualTo(Status.CANDIDATES);
