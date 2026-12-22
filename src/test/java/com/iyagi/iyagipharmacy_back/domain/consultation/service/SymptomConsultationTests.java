@@ -102,4 +102,43 @@ class SymptomConsultationTests {
         when(model.plan(question, List.of())).thenThrow(new IllegalStateException("LLM"));
         assertThatThrownBy(() -> symptoms.answer(question, List.of())).hasMessage("LLM");
     }
+
+    @Test
+    void selectsOnlyOfficialPassagesAndKeepsWarningContext() {
+        var summary = new DrugSummary();
+        var doc = new SymptomEvidenceRepository.Document("품목", """
+                <p>사용상의주의사항</p>
+                1. 다음 환자에게는 투여하지 말 것
+                1) 조건 A &gt; 30
+                2) 조건 B
+                3. 이상반응
+                <p>보고된 반응입니다.</p>
+                <tbody><tr><td colspan="5"><p>표의 통계 99%</p></td></tr></tbody>
+                4. 일반적 주의
+                다른 설명
+                """, "식약처", "official-url");
+        summary.add(SymptomModel.Field.adverseEffects, doc, true);
+        summary.add(SymptomModel.Field.precautions, doc, false);
+        when(model.summarize(eq("기본 정보"), anyList())).thenReturn(
+                new SymptomModel.Summary(List.of(1, 2, 2, 888)));
+        assertThat(summary.render("품목", "기본 정보", model, true))
+                .contains("주요 부작용", "보고된 반응입니다.", "다음 환자에게는 투여하지 말 것 — 조건 A > 30",
+                        "출처: 식약처 official-url")
+                .doesNotContain("조건 B", "다른 설명", "사용상의주의사항", "<tbody", "<p>", "99%", "&gt;")
+                .containsOnlyOnce("조건 A");
+        verify(model).summarize(anyString(), argThat(items -> items.size() == 4));
+    }
+
+    @Test
+    void fallsBackToShortCleanEvidenceOnSummaryFailure() {
+        var summary = new DrugSummary();
+        summary.add(SymptomModel.Field.directions, new SymptomEvidenceRepository.Document("품목",
+                "<p>용법용량</p><p>공식 설명 &lt; 10</p><table><tr><td>수치</td></tr></table>"
+                        + "추가 정보\n".repeat(200), "식약처", "source"), false);
+        when(model.summarize(anyString(), anyList())).thenThrow(new IllegalStateException("LLM"));
+        assertThat(summary.render("품목", "언제 먹어?", model, false))
+                .contains("용법·용량", "공식 설명 < 10", "source")
+                .doesNotContain("용법용량", "추가 정보", "수치", "<table", "LLM").hasSizeLessThan(500);
+        verify(model).summarize(anyString(), anyList());
+    }
 }

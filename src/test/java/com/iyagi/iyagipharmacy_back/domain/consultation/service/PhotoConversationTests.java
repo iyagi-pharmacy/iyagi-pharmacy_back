@@ -54,6 +54,7 @@ class PhotoConversationTests {
     @Autowired UserRepository users;
     @Autowired LoginSessionService sessions;
     @Autowired ObjectMapper json;
+    @MockitoBean TitleModel titles;
     @MockitoBean PhotoReader reader;
     @MockitoBean SymptomModel model;
 
@@ -65,7 +66,7 @@ class PhotoConversationTests {
     void setup() throws Exception {
         db.execute("""
                 CREATE TABLE IF NOT EXISTS ai_conversations (
-                    id BIGINT AUTO_INCREMENT PRIMARY KEY, user_id BIGINT NOT NULL, mode VARCHAR(32),
+                    id BIGINT AUTO_INCREMENT PRIMARY KEY, user_id BIGINT NOT NULL, title VARCHAR(50), title_source VARCHAR(12), mode VARCHAR(32),
                     messages JSON NOT NULL, created_at TIMESTAMP, updated_at TIMESTAMP)
                 """);
         db.execute("DROP TABLE IF EXISTS consultation_photos");
@@ -170,6 +171,51 @@ class PhotoConversationTests {
                 .andExpect(jsonPath("$.messages[3].text").value(org.hamcrest.Matchers.containsString("공식 주의사항 22")))
                 .andExpect(jsonPath("$.messages[5].text").value(org.hamcrest.Matchers.containsString("갱신된 근거")))
                 .andExpect(jsonPath("$.messages[7].text").value(org.hamcrest.Matchers.containsString("공식 주의사항 11")));
+    }
+
+    @Test
+    void updatesPhotoTitleOnceAndPreservesManualRenameDuringGeneration() throws Exception {
+        complete();
+        when(titles.generate(any())).thenReturn("사진으로 약 후보 확인", "품목22 사용 정보");
+        send(room,owner,file).andExpect(status().isAccepted());
+        await().untilAsserted(() -> mvc.perform(get(room).cookie(owner))
+                .andExpect(jsonPath("$.title").value("사진으로 약 후보 확인")));
+        send(room,owner,ask("choose",22L)).andExpect(status().isAccepted());
+        await().untilAsserted(() -> mvc.perform(get(room).cookie(owner))
+                .andExpect(jsonPath("$.title").value("품목22 사용 정보")));
+
+        long id = Long.parseLong(room.substring(room.lastIndexOf('/') + 1));
+        var generator = new ConversationTitles(db, titles, Runnable::run,
+                mock(com.iyagi.iyagipharmacy_back.domain.consultation.controller.ConsultationEventsStreams.class));
+        db.update("UPDATE ai_conversations SET title_source='PHOTO' WHERE id=?", id);
+        when(titles.generate(any())).thenAnswer(call -> {
+            mvc.perform(patch(room + "/title").cookie(owner).with(csrf()).contentType("application/json")
+                    .content("{\"title\":\"나의 제목\"}")).andExpect(status().isOk());
+            return "늦게 생성한 제목";
+        });
+        generator.generate(new ConversationTitles.Request(id, "질문", "답변", true, true, List.of()));
+        mvc.perform(get(room).cookie(owner)).andExpect(jsonPath("$.title").value("나의 제목"));
+    }
+
+    @Test
+    void selectingCardShowsOverviewThenResolvesThisDrugWithoutRepeatingId() throws Exception {
+        complete();
+        send(room,owner,file).andExpect(status().isAccepted());
+        waitForMessages(2);
+        send(room,owner,"""
+                {"mode":"PHOTO","clientMessageId":"choose","selectedProductId":22}
+                """).andExpect(status().isAccepted());
+        waitForMessages(4);
+        verifyNoInteractions(model);
+        var detail = mvc.perform(get(room).cookie(owner)).andReturn().getResponse();
+        assertThat(json.readTree(detail.getContentAsByteArray()).get("messages").get(3).get("text").asText())
+                .contains("품목22", "효능·효과", "용법·용량", "공식 주의사항 22", "출처: 식약처")
+                .doesNotContain("공식 주의사항 11");
+        send(room,owner,ask("this",null)).andExpect(status().isAccepted());
+        waitForMessages(6);
+        mvc.perform(get(room).cookie(owner))
+                .andExpect(jsonPath("$.messages[4].selectedProductId").value(22))
+                .andExpect(jsonPath("$.messages[5].text").value(org.hamcrest.Matchers.containsString("공식 주의사항 22")));
     }
 
     @Test

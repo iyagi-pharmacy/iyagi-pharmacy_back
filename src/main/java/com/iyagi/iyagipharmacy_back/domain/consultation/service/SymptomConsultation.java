@@ -1,6 +1,7 @@
 package com.iyagi.iyagipharmacy_back.domain.consultation.service;
 
 import com.iyagi.iyagipharmacy_back.domain.consultation.dto.ConsultationCard;
+import com.iyagi.iyagipharmacy_back.domain.consultation.dto.ConsultationMessageRequest;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -34,6 +35,9 @@ public class SymptomConsultation {
     }
 
     Reply answerSelected(String question, PhotoSelection.Selected selected) {
+        if (ConsultationMessageRequest.PRODUCT_OVERVIEW.equals(question)) {
+            return selectedAnswer(selected, question, null);
+        }
         // 모델은 질문의 의도와 공식 문서 항목만 선택한다. 조회하는 품목은 접수 시 검증된 ID로 고정한다.
         var candidate = new ConversationTurn.Candidate(selected.productId(), selected.name());
         var turn = new ConversationTurn(selected.resultMessageId(), "ASSISTANT", "사용자가 선택한 품목", List.of(candidate));
@@ -43,7 +47,24 @@ public class SymptomConsultation {
                 || plan.reference().field() == null) {
             return Reply.text("선택한 품목의 효능, 용법, 주의사항, 부작용, 상호작용 중 어떤 정보가 궁금하신가요?");
         }
-        return officialAnswer(repository.findSelectedDocument(selected.productId(), plan.reference().field().name()));
+        return selectedAnswer(selected, question, plan.reference().field());
+    }
+
+    private Reply selectedAnswer(PhotoSelection.Selected selected, String question, SymptomModel.Field requested) {
+        var summary = new DrugSummary();
+        var fields = requested == null ? List.of(SymptomModel.Field.effects, SymptomModel.Field.directions,
+                SymptomModel.Field.adverseEffects, SymptomModel.Field.precautions) : List.of(requested);
+        for (var field : fields) {
+            var document = repository.findSelectedDocument(selected.productId(), field.name());
+            if (document.isPresent()) {
+                summary.add(field, document.get(), false);
+            } else if (field == SymptomModel.Field.adverseEffects || field == SymptomModel.Field.interactions) {
+                // 허가 자료에는 별도 항목 없이 사용상의 주의사항 안에만 해당 절이 있는 품목도 있다.
+                repository.findSelectedDocument(selected.productId(), "precautions")
+                        .ifPresent(doc -> summary.add(field, doc, true));
+            }
+        }
+        return Reply.text(summary.render(selected.name(), question, model, requested == null));
     }
 
     private Reply urgent() {
@@ -51,7 +72,7 @@ public class SymptomConsultation {
     }
 
     private Reply officialAnswer(java.util.Optional<SymptomEvidenceRepository.Document> document) {
-        return document.map(doc -> Reply.text(doc.name() + "\n" + doc.content() + "\n출처: " + doc.sourceName() + " " + doc.sourceUrl()))
+        return document.map(doc -> Reply.text(doc.name() + "\n" + DrugSummary.clean(doc.content()) + "\n출처: " + doc.sourceName() + " " + doc.sourceUrl()))
                 .orElseGet(() -> Reply.text("해당 품목에서 요청하신 항목의 공식 자료를 찾지 못했어요."));
     }
 

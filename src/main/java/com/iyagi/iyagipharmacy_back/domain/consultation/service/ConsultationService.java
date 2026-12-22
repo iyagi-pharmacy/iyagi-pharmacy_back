@@ -89,7 +89,7 @@ public class ConsultationService {
     public ConversationListResponse list(long userId, String cursor) {
         // 로그인한 사용자의 상담만 조회
         String sql = """
-                SELECT id, mode, updated_at
+                SELECT id, mode, title, updated_at
                 FROM ai_conversations
                 WHERE user_id = ?
                 """;
@@ -102,7 +102,7 @@ public class ConsultationService {
             LocalDateTime updatedAt = rs.getObject("updated_at", LocalDateTime.class);
             return new ConversationListResponse.Item(
                     rs.getLong("id"),
-                    rs.getString("mode"),
+                    rs.getString("mode"), rs.getString("title"),
                     updatedAt.atZone(DB_ZONE).toOffsetDateTime()
             );
         };
@@ -143,7 +143,7 @@ public class ConsultationService {
 
         // 상담방 ID와 로그인 사용자 ID가 모두 일치하는 행만 조회한다.
         String sql = """
-                    SELECT id, mode, updated_at, messages
+                    SELECT id, mode, title, updated_at, messages
                     FROM ai_conversations
                     WHERE id = ? AND user_id = ?
                 """;
@@ -198,7 +198,7 @@ public class ConsultationService {
                     .toOffsetDateTime();
 
             return new ConversationDetailResponse(
-                    rs.getLong("id"), rs.getString("mode"), updatedAt, messages, results
+                    rs.getLong("id"), rs.getString("mode"), rs.getString("title"), updatedAt, messages, results
             );
         }, conversationId, userId);
     }
@@ -293,6 +293,18 @@ public class ConsultationService {
         if (ownerIds.getFirst() != userId) {
             throw new BusinessException(ErrorCode.FORBIDDEN);
         }
+    }
+
+    @Transactional
+    public void rename(long userId, long conversationId, String title) {
+        requireOwner(userId, conversationId);
+        if (title.isBlank() || title.length() > 50 || title.lines().count() > 1) {
+            throw new BusinessException(ErrorCode.INVALID_INPUT);
+        }
+        jdbc.update("""
+                UPDATE ai_conversations SET title = ?, title_source = 'MANUAL', updated_at = updated_at
+                WHERE id = ? AND user_id = ?
+                """, title, conversationId, userId);
     }
 
     // 사용자 메시지 저장
@@ -477,6 +489,12 @@ public class ConsultationService {
         ));
 
         saveHistory(conversationId, history);
+        boolean selected = question.get("selectedProductId") != null;
+        if (jobId == 1 || (selected && question.get("requestedProductId") != null)) {
+            eventPublisher.publishEvent(new ConversationTitles.Request(conversationId,
+                    Objects.toString(question.get("text"), ""), text, "PHOTO".equals(question.get("mode")), selected,
+                    cards.stream().map(ConsultationCard::name).filter(Objects::nonNull).limit(3).toList()));
+        }
         return true;
     }
 

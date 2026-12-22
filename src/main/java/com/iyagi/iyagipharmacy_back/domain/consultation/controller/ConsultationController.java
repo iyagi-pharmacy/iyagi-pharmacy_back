@@ -16,7 +16,10 @@ import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
+import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PostMapping;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Size;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.ResponseStatus;
@@ -68,6 +71,16 @@ public class ConsultationController {
     ) {
         // 상담방 ID는 URL에서, 소유권 검사에 사용할 사용자 ID는 로그인 세션에서 가져온다.
         return consultationService.detail(user.getId(), conversationId);
+    }
+
+    public record Title(@NotBlank @Size(max = 50) String title) {}
+
+    @PatchMapping("/{id}/title")
+    public Title rename(@AuthenticationPrincipal User user, @PathVariable("id") long conversationId,
+                        @Valid @RequestBody Title request) {
+        String title = request.title().strip();
+        consultationService.rename(user.getId(), conversationId, title);
+        return new Title(title);
     }
 
     // 메시지 접수

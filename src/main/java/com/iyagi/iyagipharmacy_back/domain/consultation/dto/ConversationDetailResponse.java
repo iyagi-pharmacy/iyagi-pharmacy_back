@@ -6,6 +6,7 @@ import java.util.List;
 public record ConversationDetailResponse(
         long conversationId,
         String mode,
+        String title,
         OffsetDateTime updatedAt,
         List<Message> messages,
         List<ResultCard> results
