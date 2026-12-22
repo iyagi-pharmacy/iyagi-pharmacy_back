@@ -1,6 +1,8 @@
 package com.iyagi.iyagipharmacy_back.domain.medication;
 
 import com.iyagi.iyagipharmacy_back.domain.user.entity.User;
+import com.iyagi.iyagipharmacy_back.global.exception.BusinessException;
+import com.iyagi.iyagipharmacy_back.global.exception.ErrorCode;
 import java.util.List;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.jdbc.support.GeneratedKeyHolder;
@@ -37,6 +39,13 @@ public class MedicationProfileService {
                 .query((rs, row) -> new Profile(rs.getLong("id"), rs.getString("display_name"),
                         rs.getString("relationship")))
                 .list();
+    }
+
+    void requireOwned(User owner, long profileId) {
+        jdbc.sql("SELECT id FROM medication_profiles WHERE id = :profileId AND owner_user_id = :ownerId")
+                .param("profileId", profileId).param("ownerId", owner.getId())
+                .query(Long.class).optional()
+                .orElseThrow(() -> new BusinessException(ErrorCode.MEDICATION_PROFILE_NOT_FOUND));
     }
 
     public Profile addFamily(User owner, String name, FamilyRelationship relationship) {
