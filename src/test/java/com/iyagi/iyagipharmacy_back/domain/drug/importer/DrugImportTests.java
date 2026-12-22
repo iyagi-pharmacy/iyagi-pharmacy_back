@@ -9,7 +9,10 @@ import java.util.Map;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.springframework.core.io.FileSystemResource;
+import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 
 class DrugImportTests {
@@ -123,5 +126,53 @@ class DrugImportTests {
         assertThat(jdbc.queryForObject("SELECT imprint_back FROM drug_products WHERE id=41", String.class)).isNull();
         assertThat(jdbc.queryForObject("SELECT pill_identified FROM drug_products WHERE id=42", Boolean.class)).isFalse();
         assertThat(jdbc.queryForObject("SELECT imprint_front FROM drug_products WHERE id=42", String.class)).isNull();
+    }
+    @Test
+    void supplementsExactActiveIngredientsAndMissingInteractionsWithoutReplacingProducts() throws Exception {
+        var db = new DriverManagerDataSource("jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=MySQL;DB_CLOSE_DELAY=-1", "sa", "");
+        var jdbc = new JdbcTemplate(db);
+        jdbc.execute("CREATE TABLE drug_products(id BIGINT PRIMARY KEY, item_code VARCHAR(64) UNIQUE, interactions TEXT, precautions TEXT)");
+        jdbc.update("INSERT INTO drug_products VALUES (10,'001',NULL,'주의'), (20,'002','기존 원문',NULL), (30,'003',NULL,NULL)");
+        new ResourceDatabasePopulator(new FileSystemResource("docs/sql/052-drug-product-ingredients.sql")).execute(db);
+
+        var permitFile = Files.writeString(dir.resolve("ingredient.json"), """
+                [{"ITEM_SEQ":"001","MAIN_ITEM_INGR":"[M1]성분가|[M2]성분나","INGR_NAME":"[M3]첨가제",
+                  "MATERIAL_NAME":"총량 : 1정(600mg) 중|성분명 : 성분나|분량 : 25|단위 : 밀리그램;총량 : 1정(600mg) 중|성분명 : 성분가|분량 : 0.5|단위 : 그램"},
+                 {"ITEM_SEQ":"002","MAIN_ITEM_INGR":"[M4]성분다|[M4]성분다",
+                  "MATERIAL_NAME":"총량 : 대환|성분명 : 성분다|분량 : 2|단위 : 그램;총량 : 소환|성분명 : 성분다|분량 : 1|단위 : 그램"},
+                 {"ITEM_SEQ":"003","MAIN_ITEM_INGR":"[M5]성분라","MATERIAL_NAME":"총량 : 1정|성분명 : 다른성분|분량 : 1|단위 : 그램"},
+                 {"ITEM_SEQ":"004","MAIN_ITEM_INGR":"[M6]미등록"}]
+                """);
+        var easyFile = Files.writeString(dir.resolve("interactions.json"), """
+                [{"itemSeq":"001","intrcQesitm":"공식 원문"},{"itemSeq":"002","intrcQesitm":"다른 원문"}]
+                """);
+        var permits = DrugImportCommand.readItems(permitFile.toFile(), "ITEM_SEQ");
+        var easy = DrugImportCommand.readItems(easyFile.toFile(), "itemSeq");
+        assertThat(IngredientImport.apply(db, permits, easy)).isEqualTo(new IngredientImport.Summary(3, 4, 2, 1, 0, 1));
+        assertThat(IngredientImport.apply(db, permits, easy).interactions()).isZero();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM drug_product_ingredients", Integer.class)).isEqualTo(4);
+        assertThat(jdbc.queryForObject("""
+                SELECT COUNT(*) FROM drug_product_ingredients WHERE product_id=10 AND basis='1정(600mg) 중'
+                AND ((ingredient_code='M1' AND amount=0.5 AND unit='그램') OR (ingredient_code='M2' AND amount=25 AND unit='밀리그램'))
+                """, Integer.class)).isEqualTo(2);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM drug_product_ingredients WHERE amount IS NULL", Integer.class)).isEqualTo(2);
+        assertThat(jdbc.queryForObject("SELECT interactions FROM drug_products WHERE id=10 AND precautions='주의'", String.class))
+                .isEqualTo("공식 원문");
+        assertThat(jdbc.queryForObject("SELECT interactions FROM drug_products WHERE id=20", String.class)).isEqualTo("기존 원문");
+        assertThatThrownBy(() -> IngredientImport.apply(db, Map.of("001", permits.get("004").path("missing")), easy))
+                .isInstanceOf(IllegalArgumentException.class);
+
+        // 성분 갱신 이후 상호작용 쓰기가 실패해도 두 변경이 모두 롤백되어야 한다.
+        Files.writeString(permitFile, """
+                [{"ITEM_SEQ":"001","MAIN_ITEM_INGR":"[M7]변경성분","MATERIAL_NAME":"총량 : 1정|성분명 : 변경성분|분량 : 5|단위 : 밀리그램"}]
+                """);
+        var changed = DrugImportCommand.readItems(permitFile.toFile(), "ITEM_SEQ");
+        jdbc.update("UPDATE drug_products SET interactions=NULL WHERE id=10");
+        jdbc.execute("ALTER TABLE drug_products ADD CONSTRAINT simulate_failure CHECK(id <> 10 OR interactions IS NULL)");
+        assertThatThrownBy(() -> IngredientImport.apply(db, changed, easy)).isInstanceOf(DataAccessException.class);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM drug_product_ingredients WHERE product_id=10", Integer.class)).isEqualTo(2);
+        IngredientImport.apply(db, changed, Map.of());
+        assertThat(jdbc.queryForObject("SELECT ingredient_code FROM drug_product_ingredients WHERE product_id=10", String.class))
+                .isEqualTo("M7");
     }
 }

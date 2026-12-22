@@ -76,3 +76,34 @@ class DownloadTests(unittest.TestCase):
                 args = run.call_args.args[0]
                 self.assertEqual(args[3:5], ["--import-drugs", "--pills-only"])
                 self.assertEqual(json.loads(Path(args[-1]).read_text(encoding="utf-8")), [pill])
+
+    def test_ingredient_cache_keeps_active_fields_separate_from_permit_and_ignores_incomplete_data(self):
+        import json
+        import tempfile
+        with sqlite3.connect(":memory:") as db, tempfile.TemporaryDirectory() as folder:
+            db.execute("CREATE TABLE items(code TEXT, source TEXT, payload TEXT, updated TEXT, PRIMARY KEY(code,source))")
+            db.execute("CREATE TABLE progress(source TEXT PRIMARY KEY, received INTEGER, next_page INTEGER, total INTEGER)")
+            db.execute("INSERT INTO progress VALUES ('permit',1,2,1)")
+            row = {"ITEM_SEQ": "001", "MAIN_ITEM_INGR": "[M1]성분가", "MATERIAL_NAME": "총량 : 1정"}
+            with patch.object(catalog, "get_page", return_value={"totalCount": 1, "items": [dict(row, INGR_NAME="첨가제")]}):
+                catalog.download(db, *catalog.INGREDIENTS, "key")
+            with patch.object(catalog.subprocess, "run") as run:
+                with self.assertRaises(ValueError):
+                    catalog.import_ingredients(db, Path(folder), "test.jar")
+                run.assert_not_called()
+                db.execute("INSERT INTO progress VALUES ('easy',2,2,2)")
+                db.execute("""INSERT INTO items VALUES ('001','easy','{"itemSeq":"001","intrcQesitm":"원문"}','')""")
+                catalog.import_ingredients(db, Path(folder), "test.jar")
+                args = run.call_args.args[0]
+                self.assertEqual(args[3:5], ["--import-drugs", "--ingredients-only"])
+                self.assertEqual(json.loads(Path(args[-2]).read_text(encoding="utf-8")), [row])
+                self.assertEqual(json.loads(Path(args[-1]).read_text(encoding="utf-8"))[0]["intrcQesitm"], "원문")
+
+    def test_read_timeout_retries_the_same_page(self):
+        import io
+        import socket
+        response = io.BytesIO(b'{"header":{"resultCode":"00"},"body":{"pageNo":418}}')
+        with patch.object(catalog, "urlopen", side_effect=[socket.timeout(), response]) as fetch, \
+                patch.object(catalog.time, "sleep"):
+            self.assertEqual(catalog.get_page("permit", "key", 418), {"pageNo": 418})
+            self.assertEqual(fetch.call_args_list[0], fetch.call_args_list[1])

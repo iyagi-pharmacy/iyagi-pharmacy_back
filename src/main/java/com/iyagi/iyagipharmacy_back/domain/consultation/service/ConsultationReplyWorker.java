@@ -26,24 +26,27 @@ public class ConsultationReplyWorker {
     private final ConsultationService consultationService;
     private final SymptomConsultation symptoms;
     private final PhotoIdentification photos;
+    private final InteractionConsultation interactions;
 
     public ConsultationReplyWorker(
             ConsultationEventsStreams streams,
             @Qualifier("applicationTaskExecutor") TaskExecutor executor,
             ConsultationService consultationService,
             SymptomConsultation symptoms,
-            PhotoIdentification photos
+            PhotoIdentification photos,
+            InteractionConsultation interactions
     ) {
         this.streams = streams;
         this.executor = executor;
         this.symptoms = symptoms;
         this.photos = photos;
+        this.interactions = interactions;
         this.consultationService = consultationService;
     }
 
     // 어느 상담방에, 어느 질문의 답변을 보내야 하는지 전달한다.
     public record MessageAccepted(long conversationId, long jobId, String question, long userId, Long fileId,
-                                  PhotoSelection.Selected selected) {
+                                  PhotoSelection.Selected selected, InteractionConsultation.Context interaction) {
     }
 
     @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
@@ -78,6 +81,11 @@ public class ConsultationReplyWorker {
                 // 후보 선택 전에 저장을 확정하고, 제목 생성 여부를 판단할 수 있도록 판독 상태도 전달한다.
                 saved = consultationService.saveFinalReply(roomId, jobId, result.message(), reply.cards(), result.status());
                 if (!saved) return;
+            } else if (event.interaction() != null) {
+                reply = interactions.answer(event.question(), event.interaction());
+                // 재접속 직후에도 result와 같은 판정을 읽을 수 있도록 먼저 커밋한다.
+                saved = consultationService.saveFinalReply(roomId, jobId, String.join("", reply.chunks()), reply.cards());
+                if (!saved) return;
             } else {
                 reply = event.selected() != null
                         ? symptoms.answerSelected(event.question(), event.selected())
@@ -89,7 +97,7 @@ public class ConsultationReplyWorker {
             streams.send(roomId, "result", Map.of("jobId", jobId, "cards", reply.cards()));
 
             // 이미 일부 텍스트를 전송했더라도 최종 답변 저장까지 성공해야 완료로 처리한다.
-            if (!photo) {
+            if (!saved) {
                 saved = consultationService.saveFinalReply(roomId, jobId, String.join("", reply.chunks()), reply.cards());
             }
         } catch (RuntimeException e) {
@@ -110,7 +118,8 @@ public class ConsultationReplyWorker {
             var description = candidate.matchedClues().stream().map(ConsultationCard.Clue::value)
                     .collect(java.util.stream.Collectors.joining(" · "));
             return new ConsultationCard(candidate.productId(), candidate.name(), description, source.name(), source.url(),
-                    null, null, null, candidate.name(), candidate.type(), candidate.matchedClues(), candidate.sources());
+                    null, null, null, candidate.name(), candidate.type(), candidate.matchedClues(), candidate.sources(),
+                    null, null, null, null);
         }).toList();
         return new SymptomConsultation.Reply(List.of(result.message()), cards);
     }

@@ -83,6 +83,7 @@ public class SecurityConfig {
                         .hasAnyRole("CONSUMER", "PHARMACY_STAFF")
                         // 제휴 승인·반려는 관리자 계정만 수행한다.
                         .requestMatchers("/api/admin/**").hasRole("ADMIN")
+                        .requestMatchers(HttpMethod.POST, "/api/v1/drugs/interaction-checks").hasRole("CONSUMER")
                         // 상담방 생성・조회, 메시지 접수, 답변 구독에는 모두 소비자 역할이 필요하다.
                         // 각 상담방이 로그인한 소비자의 소유인지는 서비스에서 별도로 검사한다.
                         .requestMatchers(

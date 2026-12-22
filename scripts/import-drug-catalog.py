@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -19,8 +20,10 @@ SERVICES = (
     ("easy", "DrbEasyDrugInfoService/getDrbEasyDrugList", "itemSeq"),
     ("permit", "DrugPrdtPrmsnInfoService08/getDrugPrdtPrmsnDtlInq08", "ITEM_SEQ"),
 )
+INGREDIENTS = ("ingredient", SERVICES[1][1], "ITEM_SEQ")
 PILLS = ("pill", "MdcinGrnIdntfcInfoService03/getMdcinGrnIdntfcInfoList03", "ITEM_SEQ")
 FIELDS = {
+    "ingredient": ("ITEM_SEQ", "ITEM_NAME", "MAIN_ITEM_INGR", "MATERIAL_NAME"),
     "pill": ("ITEM_SEQ", "PRINT_FRONT", "PRINT_BACK", "DRUG_SHAPE", "COLOR_CLASS1", "COLOR_CLASS2",
              "LINE_FRONT", "LINE_BACK", "ITEM_IMAGE", "FORM_CODE_NAME"),
     "easy": ("itemSeq", "itemName", "entpName", "efcyQesitm", "useMethodQesitm", "atpnWarnQesitm",
@@ -41,7 +44,7 @@ def get_page(endpoint, key, number):
         except HTTPError as error:
             if error.code not in (429, 500, 502, 503, 504) or attempt == 2:
                 raise ValueError(f"{endpoint} {number}페이지 HTTP {error.code}") from None
-        except (TimeoutError, URLError):
+        except (TimeoutError, socket.timeout, URLError):
             if attempt == 2:
                 raise ValueError(f"{endpoint} {number}페이지 네트워크 오류") from None
         time.sleep(2 ** (attempt + 1))
@@ -144,11 +147,29 @@ def import_pills(db, folder, jar):
     subprocess.run([java, "-jar", jar, "--import-drugs", "--pills-only", str(path)], check=True)
 
 
+def import_ingredients(db, folder, jar):
+    # 기존 허가 캐시는 성분 필드가 없으므로 별도 출처로 수집한다. 두 파일 모두 완성한 후 한 번에 반영한다.
+    files = []
+    for source in ("ingredient", "easy"):
+        total = db.execute("SELECT total FROM progress WHERE source=? AND received=total", (source,)).fetchone()
+        rows = db.execute("SELECT payload FROM items WHERE source=? ORDER BY code", (source,)).fetchall()
+        # e약은요는 같은 품목의 여러 행이 있어 download에서 최신 행만 남긴다.
+        if not total or not rows or (source == "ingredient" and len(rows) != total[0]):
+            raise ValueError(f"{source} 수집 누락 또는 품목 코드 중복을 확인하세요.")
+        path = folder / f"{source}-supplement.json"
+        path.write_text("[" + ",".join(row[0] for row in rows) + "]", encoding="utf-8")
+        files.append(str(path))
+    java = Path(os.environ["JAVA_HOME"]) / "bin/java" if os.environ.get("JAVA_HOME") else "java"
+    subprocess.run([java, "-jar", jar, "--import-drugs", "--ingredients-only", *files], check=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--jar", required=True, type=Path)
     parser.add_argument("--cache", type=Path, help="다운로드를 재개할 전용 디렉터리")
-    parser.add_argument("--pills-only", action="store_true", help="기존 품목에 낱알식별 자료만 동기화")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--ingredients-only", action="store_true", help="기존 품목의 주성분·함량과 빈 상호작용만 보완")
+    mode.add_argument("--pills-only", action="store_true", help="기존 품목에 낱알식별 자료만 동기화")
     args = parser.parse_args()
     if not args.jar.is_file():
         parser.error("실행 가능한 Spring Boot JAR 경로를 확인하세요.")
@@ -164,6 +185,11 @@ def main():
             db.execute("PRAGMA journal_mode=WAL")
             db.execute("CREATE TABLE IF NOT EXISTS items(code TEXT, source TEXT, payload TEXT, updated TEXT, PRIMARY KEY(code, source))")
             db.execute("CREATE TABLE IF NOT EXISTS progress(source TEXT PRIMARY KEY, received INTEGER, next_page INTEGER, total INTEGER)")
+            if args.ingredients_only:
+                for source in (INGREDIENTS, SERVICES[0]):
+                    download(db, *source, unquote(os.environ["MFDS_SERVICE_KEY"].strip()))
+                import_ingredients(db, folder, args.jar)
+                return
             if args.pills_only:
                 # 실패한 수집만 이어받고, 성공한 이전 실행의 캐시는 새 동기화에 사용하지 않는다.
                 if db.execute("SELECT 1 FROM progress WHERE source='pill' AND received=total").fetchone():
