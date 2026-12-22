@@ -58,6 +58,19 @@ class InteractionAnswerTests {
     }
 
     @Test
+    void fallsBackEvenWhenDosingInstructionsMatchOfficialTextExactly() {
+        for (String instruction : List.of("성분가와는 2주 간격으로 복용한다", "투여량은 1 g으로 한다",
+                "복용을 멈추고 의사와 상담한다", "투여량을 줄여야 한다", "복용을 끊는다",
+                "1개월 간격으로 투여한다", "0.5그램을 복용한다", "1 μg을 투여한다")) {
+            var product = new Product(11, "품목가", "제조사", "공식 URL", List.of(shared),
+                    List.of(new Excerpt(1, Field.precautions, instruction)));
+            var subject = new InteractionAnswer(List.of(product, second), result);
+            var plan = new InteractionPlan(InteractionTopic.PRECAUTIONS, List.of(new Citation(1, 1, instruction)));
+            assertThat(subject.render(plan)).as(instruction).isEqualTo(subject.render(null));
+        }
+    }
+
+    @Test
     void answersFromOfficialCodesAndNeverGuessesUnknownAmountsOrIntervals() {
         assertThat(answer.render(new InteractionPlan(InteractionTopic.DUPLICATION, List.of())))
                 .contains("공통", "성분가");

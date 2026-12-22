@@ -23,7 +23,13 @@ final class DurImport {
         var tx = new TransactionTemplate(new DataSourceTransactionManager(db));
         // 적재 트랜잭션이 롤백되거나 프로세스가 종료돼도 이전 자료를 최신으로 오인하지 않는다.
         long attempt = tx.execute(status -> {
-            jdbc.update("UPDATE dur_sync SET attempt=attempt+1, status='LOADING' WHERE id=1");
+            // 과거 자료는 적재 시도 전에 거부해 최신 자료의 조회 상태와 시도 번호를 보존한다.
+            if (jdbc.update("""
+                    UPDATE dur_sync SET attempt=attempt+1, status='LOADING'
+                    WHERE id=1 AND (data_as_of IS NULL OR data_as_of<=?)
+                    """, date) != 1) {
+                throw new IllegalArgumentException("현재 DUR 자료보다 이전 기준일의 자료는 적재할 수 없습니다.");
+            }
             return jdbc.queryForObject("SELECT attempt FROM dur_sync WHERE id=1", Long.class);
         });
         try {

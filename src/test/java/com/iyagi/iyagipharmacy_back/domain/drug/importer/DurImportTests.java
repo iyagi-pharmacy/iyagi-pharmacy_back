@@ -74,6 +74,21 @@ class DurImportTests {
     }
 
     @Test
+    void rejectsOlderSnapshotWithoutChangingReadyStateOrAttempt() throws Exception {
+        page(1, 1, row("001","002","A","최신"));
+        DurImport.importPages(db, date, dir.toFile());
+        String sync = "SELECT attempt, status, data_as_of FROM dur_sync WHERE id=1";
+        var before = jdbc.queryForMap(sync);
+        page(1, 1, row("001","003","B","이전"));
+
+        assertThatThrownBy(() -> DurImport.importPages(db, date.minusDays(1), dir.toFile()))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("이전 기준일");
+        assertThat(jdbc.queryForMap(sync)).isEqualTo(before);
+        assertThat(jdbc.queryForObject("SELECT status FROM dur_sync", String.class)).isEqualTo("READY");
+        assertThat(jdbc.queryForObject("SELECT reason FROM dur_interactions", String.class)).isEqualTo("최신");
+    }
+
+    @Test
     void rollsBackFailedWriteAndKeepsLastSuccessfulDate() throws Exception {
         page(1, 1, row("001","002","A","원본"));
         DurImport.importPages(db, date, dir.toFile());

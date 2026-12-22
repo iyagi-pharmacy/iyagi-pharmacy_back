@@ -19,8 +19,10 @@ import java.util.stream.Collectors;
 final class InteractionAnswer {
     // 허가 문단 안의 용량·간격이나 약 변경 지시가 개별 복약 지시처럼 전달되는 것을 방지한다.
     private static final Pattern DOSING = Pattern.compile(
-            "(?i)\\d+(?:[.,]\\d+)?\\s*(?:시간|분\\s*(?:간격|후|전)|일|회|정|캡슐|밀리그램|마이크로그램|밀리리터|mg|mcg|ml|㎎)"
-                    + "|(?:복용|투여|처방|용량).{0,20}(?:중단|중지|증량|감량|변경)");
+            "(?iu)\\d+(?:[.,]\\d+)?\\h*(?:초|분|시간|일|주|개월|달|년|회|정|캡슐|포|방울"
+                    + "|(?:밀리|마이크로|나노|킬로)?그램|(?:밀리|마이크로)?리터|[㎎㎍㎖]|(?:mcg|[μµmnk]?g|[μµm]?l|iu)(?![a-z]))"
+                    + "|(?:복용|투여|처방|용량|복약|약물|약을|먹는 양).{0,20}"
+                    + "(?:중단|중지|증량|감량|변경|멈추|멈춰|끊|그만|줄이|줄여|낮추|낮춰|늘리|늘려|감소시키|조절)");
     private final List<Product> products;
     private final List<Medicine> medicines;
     private final InteractionResult result;
