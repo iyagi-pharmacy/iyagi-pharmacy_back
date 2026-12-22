@@ -63,7 +63,7 @@ npm run build
 - 유효하지 않은 약국·예약·복용약·알림 ID는 임의의 첫 항목으로 대체하지 않고 찾을 수 없음 상태를 표시한다. 실제 서버도 권한 정책에 따라 `404` 또는 `403`을 반환해야 한다.
 - 예약 상태는 예약별로 관리하며 `PENDING`에서만 확정할 수 있다. 담당자 목록, 상세, 채팅은 같은 예약 상태와 약국 정보를 사용한다.
 - 현장 결제 금액은 완료 요청에 포함되며 완료 화면은 서버가 저장해 반환한 값을 표시한다.
-- 복용 완료 목업 기록은 `profileId + medicationId + scheduleDate` 단위다. 백엔드는 사용자와 복약 프로필 소유권을 추가로 검증한다.
+- 복용 완료는 `reminderId + scheduledAt` 단위로 저장한다. 서버에서 프로필 소유권과 해당 알림의 소속을 모두 확인한다.
 - `/consult?conversationId=:id`는 기존 대화의 유형과 순서가 보존된 메시지를 복원한다. 약 상세 왕복에도 같은 `conversationId`를 전달한다.
 - 사진 상담 목업은 선택 파일명과 식별 후보를 대화에 표시한다. 실제 파일 저장 키, 분석 결과 카드의 영속화 범위는 API 계약에서 확정한다.
 - 아이디 기억하기는 `iyagi.rememberedLoginId` 키를 사용하는 클라이언트 편의 기능이며 비밀번호나 세션 토큰을 저장하지 않는다.
@@ -393,6 +393,8 @@ POST   /api/medication-profiles
 PATCH  /api/medication-profiles/{profileId}
 GET    /api/medication-profiles/{profileId}/medications
 POST   /api/medication-profiles/{profileId}/medications
+GET    /api/medication-profiles/{profileId}/doses/next
+PUT    /api/medication-profiles/{profileId}/doses/{reminderId}/taken
 GET    /api/medications/{medicationId}
 PUT    /api/medications/{medicationId}
 GET    /api/medications/{medicationId}/reminders
@@ -400,6 +402,11 @@ POST   /api/medications/{medicationId}/reminders
 PATCH  /api/reminders/{reminderId}
 DELETE /api/reminders/{reminderId}
 ```
+
+오늘의 복약 일정 기능을 배포하기 전에 백엔드 저장소의 `docs/sql/056-medication-dose-records.sql`을 서비스 DB에 적용한다. 조회와 완료 저장, 예약 푸시 발송에서 이 테이블을 사용한다.
+
+- `GET /api/medication-profiles/{profileId}/doses/next`는 현재 분부터 복용 기간 내 가장 이른 미완료 회차를 반환한다. 오늘 일정이 끝나면 다음 반복 날짜까지 조회한다. 알림의 시간대, 요일, 복용 기간을 반영하고 같은 시각에는 알림 ID 오름차순으로 정렬한다. 응답 예시는 `{"data":{"next":{"reminderId":21,"medicationId":12,"medicationName":"비타민 D","scheduledAt":"2026-12-23T00:00:00Z"}}}`이며 남은 일정이 없으면 `data.next`는 null이다.
+- `PUT /api/medication-profiles/{profileId}/doses/{reminderId}/taken`에 로그인 세션, CSRF 헤더와 조회한 `{"scheduledAt":"2026-12-23T00:00:00Z"}`를 보낸다. 204 응답 후 다음 회차를 다시 조회한다. 같은 유효 회차는 한 번만 기록하며 해당 회차의 미발송 푸시를 제외한다. 한국 시간 기준 내일 이후의 일정, 지난 시각이나 변경된 시각은 400, 타인 소유·다른 대상·삭제·비활성 알림은 404로 처리한다.
 
 복용약 사진 기능 배포 전에는 백엔드가 사용하는 MySQL에 [053 복용약 사진 저장 키 SQL](sql/053-medication-image.sql)을 한 번 적용한다. `user_medications.image_storage_key`가 이미 존재하면 컬럼 추가는 건너뛴다. 이 컬럼은 첨부 파일의 비공개 저장 키를 보관한다. 기존 복용약과 사진 없이 등록한 복용약은 `NULL`이며 화면에서 기본 이미지를 표시한다.
 
