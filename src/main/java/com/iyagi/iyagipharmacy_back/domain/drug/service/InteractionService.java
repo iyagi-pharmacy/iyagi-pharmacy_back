@@ -23,13 +23,18 @@ public class InteractionService {
         this.jdbc = jdbc;
     }
 
-    public InteractionResult check(List<?> productIds) {
+    public static List<Long> orderedIds(List<?> productIds) {
         if (productIds == null || productIds.size() != 2) throw new BusinessException(ErrorCode.INVALID_INPUT);
         long first = productId(productIds.getFirst());
         long second = productId(productIds.getLast());
         if (first == second) throw new BusinessException(ErrorCode.INVALID_INPUT);
-        long low = Math.min(first, second);
-        long high = Math.max(first, second);
+        return List.of(Math.min(first, second), Math.max(first, second));
+    }
+
+    public InteractionResult check(List<?> productIds) {
+        var ids = orderedIds(productIds);
+        long low = ids.getFirst();
+        long high = ids.getLast();
         try {
             if (jdbc.queryForObject("SELECT COUNT(*) FROM drug_products WHERE id IN (?, ?)",
                     Integer.class, low, high) != 2) {

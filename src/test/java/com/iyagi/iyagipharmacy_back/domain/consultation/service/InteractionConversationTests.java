@@ -1,0 +1,211 @@
+package com.iyagi.iyagipharmacy_back.domain.consultation.service;
+
+import com.iyagi.iyagipharmacy_back.domain.auth.controller.LoginController;
+import com.iyagi.iyagipharmacy_back.domain.auth.service.LoginSessionService;
+import com.iyagi.iyagipharmacy_back.domain.user.entity.User;
+import com.iyagi.iyagipharmacy_back.domain.user.repository.UserRepository;
+import jakarta.servlet.http.Cookie;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.time.LocalDate;
+import java.util.List;
+import java.util.UUID;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.mock.web.MockHttpServletResponse;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.ResultActions;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
+import static org.hamcrest.Matchers.containsString;
+import static org.mockito.Mockito.*;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
+
+@SpringBootTest(properties = {
+        "spring.datasource.url=jdbc:h2:mem:interaction_conversation;MODE=MySQL",
+        "spring.datasource.username=sa", "spring.datasource.password=", "spring.jpa.hibernate.ddl-auto=create-drop",
+        "spring.ai.openai.api-key=test", "spring.ai.openai.base-url=http://127.0.0.1:1"
+})
+@AutoConfigureMockMvc
+class InteractionConversationTests {
+    @Autowired MockMvc mvc;
+    @Autowired JdbcTemplate db;
+    @Autowired UserRepository users;
+    @Autowired LoginSessionService sessions;
+    @Autowired ObjectMapper mapper;
+    @MockitoBean TitleModel titles;
+    @MockitoBean SymptomModel model;
+    private Cookie owner;
+    private String room;
+
+    private Cookie login() {
+        String id = "d" + UUID.randomUUID().toString().substring(0, 8);
+        var member = users.saveAndFlush(new User(id, id + "@example.test", null, "테스트회원", id,
+                LocalDate.of(1998, 6, 8), User.Gender.OTHER, "01000000000", "11140"));
+        return new Cookie(LoginController.COOKIE_NAME, sessions.loginLinkedMember(member.getId()).token());
+    }
+
+    @BeforeAll
+    static void prepareDur(@Autowired JdbcTemplate db) {
+        db.update("INSERT INTO drug_products(id,item_code,name) VALUES (11,'01','약1'),(22,'02','약2'),(33,'03','약3')");
+        db.execute("CREATE TABLE dur_sync(id INT, status VARCHAR, source_name VARCHAR, source_url VARCHAR, data_as_of DATE)");
+        db.execute("CREATE TABLE dur_products(product_id BIGINT, sync_id INT)");
+        db.execute("""
+                CREATE TABLE dur_interactions(first_drug_id BIGINT, second_drug_id BIGINT,
+                rule_code VARCHAR, dur_seq_low VARCHAR, dur_seq_high VARCHAR, reason VARCHAR)
+                """);
+        db.update("INSERT INTO dur_sync VALUES (1,'READY','식약처 DUR 품목정보','https://www.data.go.kr','2026-12-22')");
+        db.update("INSERT INTO dur_products VALUES (11,1),(22,1),(33,1)");
+        db.update("INSERT INTO dur_interactions VALUES (11,22,'A','1','2','최초 근거')");
+    }
+
+    @BeforeEach
+    void setup() throws Exception {
+        db.execute("""
+                CREATE TABLE IF NOT EXISTS ai_conversations (
+                    id BIGINT AUTO_INCREMENT PRIMARY KEY, user_id BIGINT NOT NULL, title VARCHAR(50),
+                    title_source VARCHAR(12), mode VARCHAR(32), messages JSON NOT NULL,
+                    created_at TIMESTAMP, updated_at TIMESTAMP)
+                """);
+        db.update("UPDATE dur_sync SET status='READY'");
+        db.update("UPDATE dur_interactions SET reason='최초 근거'");
+        owner = login();
+        String path = "/api/v1/ai/conversations";
+        var response = mvc.perform(post(path).cookie(owner).with(csrf()).contentType("application/json")
+                .content("{\"mode\":\"INTERACTION\"}")).andExpect(status().isCreated()).andReturn().getResponse();
+        room = path + "/" + mapper.readTree(response.getContentAsByteArray()).required("conversationId").asLong();
+    }
+
+    private ResultActions send(Cookie cookie, String key, String ids) throws Exception {
+        String body = """
+                {"mode":"INTERACTION","text":"왜 그런가요?","clientMessageId":"%s"%s}
+                """.formatted(key, ids == null ? "" : ",\"productIds\":" + ids);
+        return mvc.perform(post(room + "/messages").cookie(cookie).with(csrf()).contentType("application/json").content(body));
+    }
+
+    private void answer(int index, String expected) {
+        await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> mvc.perform(get(room).cookie(owner))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.messages.length()").value(index + 1))
+                .andExpect(jsonPath("$.messages[" + index + "].text").value(containsString(expected))));
+    }
+
+    @Test
+    void bindsFollowUpsToOriginalEvidenceAndChecksNewSelections() throws Exception {
+        when(model.interactionTopic(anyString(), any())).thenReturn(SymptomModel.InteractionTopic.EVIDENCE);
+
+        send(owner, "a", "[22,11]").andExpect(status().isAccepted()).andExpect(jsonPath("$.jobId").value(1));
+        answer(1, "최초 근거");
+        db.update("UPDATE dur_interactions SET reason='갱신 근거'");
+        send(owner, "a", "[11,22]").andExpect(status().isAccepted()).andExpect(jsonPath("$.jobId").value(1));
+        send(owner, "a", "[11,33]").andExpect(status().isBadRequest());
+        send(owner, "b", null).andExpect(status().isAccepted());
+        answer(3, "최초 근거");
+        mvc.perform(get(room).cookie(owner)).andExpect(jsonPath("$.results.length()").value(2))
+                .andExpect(jsonPath("$.results[1].reason").value("최초 근거"))
+                .andExpect(jsonPath("$.results[1].messageId").value(4));
+        send(owner, "c", "[11,33]").andExpect(status().isAccepted());
+        answer(5, "안전하다는 뜻은 아닙니다");
+        send(owner, "d", null).andExpect(status().isAccepted());
+        answer(7, "안전하다는 뜻은 아닙니다");
+        send(owner, "e", "[11,22]").andExpect(status().isAccepted());
+        answer(9, "갱신 근거");
+        db.update("UPDATE dur_sync SET status='FAILED'");
+        send(owner, "f", "[11,22]").andExpect(status().isAccepted());
+        answer(11, "판단할 수 없습니다");
+    }
+
+    @Test
+    void checksOwnerAndDoesNotGuessMissingOrInvalidIds() throws Exception {
+        var stranger = login();
+        send(stranger, "a", "[11,22]").andExpect(status().isForbidden());
+        // 상세 조회는 타인 상담방의 존재 여부도 공개하지 않는다.
+        mvc.perform(get(room).cookie(stranger)).andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value("CONVERSATION_NOT_FOUND"))
+                .andExpect(jsonPath("$.messages").doesNotExist()).andExpect(jsonPath("$.results").doesNotExist());
+        mvc.perform(get(room + "/events").cookie(stranger)).andExpect(status().isForbidden());
+        for (String ids : new String[]{"[]", "[11,11]", "[11,22.1]", "[11,999]"}) {
+            send(owner, "bad", ids).andExpect(status().isBadRequest());
+        }
+        send(owner, "b", null).andExpect(status().isAccepted());
+        answer(1, "다시 선택");
+        verifyNoInteractions(model);
+    }
+    private MockHttpServletResponse subscribe() throws Exception {
+        return mvc.perform(get(room + "/events").cookie(owner)).andExpect(request().asyncStarted())
+                .andReturn().getResponse();
+    }
+
+    @ParameterizedTest
+    @CsvSource({"22,RULE_MATCHED", "33,NO_RULE_FOUND", "22,UNDETERMINED"})
+    void streamsAndRestoresSameEvidenceAsStandalone(int second, String expected) throws Exception {
+        if ("UNDETERMINED".equals(expected)) db.update("UPDATE dur_interactions SET reason=NULL");
+        var standalone = mvc.perform(post("/api/v1/drugs/interaction-checks").cookie(owner).with(csrf())
+                        .contentType("application/json").content("{\"productIds\":[11," + second + "]}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.result").value(expected))
+                .andReturn().getResponse();
+        JsonNode data = mapper.readTree(standalone.getContentAsByteArray()).required("data");
+        var stream = subscribe();
+        send(owner, "check", "[" + second + ",11]").andExpect(status().isAccepted());
+        await().atMost(Duration.ofSeconds(5)).untilAsserted(() ->
+                assertThat(stream.getContentAsString(StandardCharsets.UTF_8))
+                        .containsSubsequence("event:delta", "event:result", "event:done")
+                        .doesNotContain("event:error"));
+        String events = stream.getContentAsString(StandardCharsets.UTF_8);
+        assertThat(events).containsOnlyOnce("event:result").containsOnlyOnce("event:done");
+        String payload = events.substring(events.indexOf("event:result")).lines()
+                .filter(line -> line.startsWith("data:")).findFirst().orElseThrow().substring(5);
+        var result = mapper.readTree(payload);
+        assertThat(result.required("jobId").asLong()).isEqualTo(1);
+        assertThat(result.required("cards").size()).isEqualTo(1);
+        var card = result.at("/cards/0");
+        assertThat(card.required("type").asText()).isEqualTo("INTERACTION");
+        assertThat(card.required("productIds")).isEqualTo(mapper.readTree("[11," + second + "]"));
+        assertThat(card.required("title").asText()).isNotBlank();
+        assertThat(card.required("description")).isEqualTo(data.required("reason"));
+
+        String lastId = events.lines().filter(line -> line.startsWith("id:"))
+                .reduce((a, b) -> b).orElseThrow().substring(3);
+        mvc.perform(get(room + "/events").cookie(owner).header("Last-Event-ID", lastId))
+                .andExpect(request().asyncStarted());
+        send(owner, "check", "[11," + second + "]").andExpect(jsonPath("$.jobId").value(1));
+        var detail = mvc.perform(get(room).cookie(owner)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.messages.length()").value(2))
+                .andExpect(jsonPath("$.results.length()").value(1))
+                .andExpect(jsonPath("$.results[0].messageId").value(2)).andReturn().getResponse();
+        var restored = mapper.readTree(detail.getContentAsByteArray()).at("/results/0");
+        for (String field : List.of("result", "reason", "sources", "dataAsOf")) {
+            assertThat(card.required(field)).isEqualTo(data.required(field));
+            assertThat(restored.required(field)).isEqualTo(data.required(field));
+        }
+        for (String field : List.of("productIds", "type", "title", "description")) {
+            assertThat(restored.required(field)).isEqualTo(card.required(field));
+        }
+    }
+
+    @Test
+    void reportsFollowUpFailureWithoutDuplicatingTheOriginalCard() throws Exception {
+        send(owner, "select", "[11,22]").andExpect(status().isAccepted());
+        answer(1, "최초 근거");
+        var stream = subscribe();
+        when(model.interactionTopic(anyString(), any())).thenThrow(new IllegalStateException("내부 오류"));
+        send(owner, "follow", null).andExpect(status().isAccepted());
+        await().atMost(Duration.ofSeconds(5)).untilAsserted(() ->
+                assertThat(stream.getContentAsString(StandardCharsets.UTF_8))
+                        .contains("event:error", "AI_JOB_FAILED").doesNotContain("내부 오류","event:result"));
+        mvc.perform(get(room).cookie(owner)).andExpect(jsonPath("$.results.length()").value(1))
+                .andExpect(jsonPath("$.messages[2].replyErrorCode").value("AI_JOB_FAILED"));
+    }
+}
