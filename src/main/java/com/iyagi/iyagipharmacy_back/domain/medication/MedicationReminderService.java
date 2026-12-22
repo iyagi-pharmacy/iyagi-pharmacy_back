@@ -55,7 +55,7 @@ public class MedicationReminderService {
         // 복용약 삭제·수정과 동일한 행을 잠가 등록 시점의 복용 기간을 확정한다.
         var period = requireMedication(owner, medicationId, true);
         ZoneId zone = zone(timeZone);
-        int mask = weekdays.stream().mapToInt(day -> 1 << (day - 1)).reduce(0, (left, right) -> left | right);
+        int mask = weekdayMask(weekdays);
         var next = nextTriggerAt(Instant.now(), period.startedOn(), period.endedOn(), localTime, zone, mask);
         // MySQL DATETIME에는 시간대가 없으므로 UTC로 정규화해서 저장한다.
         LocalDateTime nextFireAt = next == null ? null : LocalDateTime.ofInstant(next, ZoneOffset.UTC);
@@ -67,6 +67,61 @@ public class MedicationReminderService {
                 """).param("medicationId", medicationId).param("type", DOSE).param("localTime", localTime)
                 .param("timeZone", zone.getId()).param("nextFireAt", nextFireAt).param("mask", mask).update(key, "id");
         return view(key.getKey().longValue(), medicationId, localTime, zone, mask, true, next);
+    }
+
+    private static int weekdayMask(List<Integer> weekdays) {
+        return weekdays.stream().mapToInt(day -> 1 << (day - 1)).reduce(0, (left, right) -> left | right);
+    }
+
+    @Transactional
+    public Reminder update(User owner, long id, LocalTime time, List<Integer> weekdays, boolean active) {
+        var current = lockOwnedReminder(owner, id);
+        int mask = weekdayMask(weekdays);
+        var period = current.period();
+        Instant next = active ? nextTriggerAt(Instant.now(), period.startedOn(), period.endedOn(),
+                time, current.zone(), mask) : null;
+        if (!active || !time.equals(current.time()) || mask != current.mask()) {
+            jdbc.sql("""
+                    UPDATE medication_push_deliveries SET status = 'SKIPPED', next_attempt_at = NULL
+                    WHERE reminder_id = :id AND status = 'PENDING'
+                    """).param("id", id).update();
+        }
+        jdbc.sql("""
+                UPDATE medication_reminders
+                SET local_time = :time, weekdays_mask = :mask, is_active = :active, next_fire_at = :next
+                WHERE id = :id
+                """).param("time", time).param("mask", mask).param("active", active)
+                .param("next", next == null ? null : LocalDateTime.ofInstant(next, ZoneOffset.UTC))
+                .param("id", id).update();
+        return view(id, current.medicationId(), time, current.zone(), mask, active, next);
+    }
+
+    @Transactional
+    public void delete(User owner, long id) {
+        lockOwnedReminder(owner, id);
+        jdbc.sql("DELETE FROM medication_push_deliveries WHERE reminder_id = :id").param("id", id).update();
+        jdbc.sql("DELETE FROM medication_reminders WHERE id = :id").param("id", id).update();
+    }
+
+    private record OwnedReminder(long medicationId, MedicationPeriod period, LocalTime time, ZoneId zone, int mask) { }
+
+    private OwnedReminder lockOwnedReminder(User owner, long id) {
+        // 발송 스케줄러와 동일하게 복용약을 먼저 잠근 뒤 해당 알림을 다시 확인한다.
+        long medicationId = jdbc.sql("""
+                SELECT r.medication_id FROM medication_reminders r
+                JOIN user_medications m ON m.id = r.medication_id
+                JOIN medication_profiles p ON p.id = m.profile_id
+                WHERE r.id = :id AND r.reminder_type = :type AND p.owner_user_id = :owner AND m.status <> 'DELETED'
+                """).param("id", id).param("type", DOSE).param("owner", owner.getId()).query(Long.class)
+                .optional().orElseThrow(() -> new BusinessException(ErrorCode.REMINDER_NOT_FOUND));
+        var period = requireMedication(owner, medicationId, true);
+        return jdbc.sql("""
+                SELECT local_time, time_zone, weekdays_mask FROM medication_reminders
+                WHERE id = :id AND medication_id = :medicationId AND reminder_type = :type FOR UPDATE
+                """).param("id", id).param("medicationId", medicationId).param("type", DOSE)
+                .query((rs, row) -> new OwnedReminder(medicationId, period, rs.getObject("local_time", LocalTime.class),
+                        ZoneId.of(rs.getString("time_zone")), rs.getInt("weekdays_mask")))
+                .optional().orElseThrow(() -> new BusinessException(ErrorCode.REMINDER_NOT_FOUND));
     }
 
     void rescheduleForMedication(long medicationId, LocalDate startedOn, LocalDate endedOn) {

@@ -398,6 +398,7 @@ PUT    /api/medications/{medicationId}
 GET    /api/medications/{medicationId}/reminders
 POST   /api/medications/{medicationId}/reminders
 PATCH  /api/reminders/{reminderId}
+DELETE /api/reminders/{reminderId}
 ```
 
 복용약 사진 기능 배포 전에는 백엔드가 사용하는 MySQL에 [053 복용약 사진 저장 키 SQL](sql/053-medication-image.sql)을 한 번 적용한다. `user_medications.image_storage_key`가 이미 존재하면 컬럼 추가는 건너뛴다. 이 컬럼은 첨부 파일의 비공개 저장 키를 보관한다. 기존 복용약과 사진 없이 등록한 복용약은 `NULL`이며 화면에서 기본 이미지를 표시한다.
@@ -407,6 +408,10 @@ PATCH  /api/reminders/{reminderId}
 복용약 상세 GET과 수정 PUT은 목록 항목과 같은 필드를 `data`에 반환한다. PUT에서는 기존 복약 대상을 유지한다. JSON 요청은 기존 사진을 유지하고, 멀티파트의 `image` 파일은 사진을 교체한다. 요청의 `removeImage: true`로 사진을 삭제할 수 있으며, 파일과 삭제 요청을 함께 보내면 `400 INVALID_MEDICATION_IMAGE`를 반환한다.
 
 복약 알림 등록은 `localTime`(`HH:mm`)과 `weekdays`(월요일 1~일요일 7 배열)를 받는다. `timeZone`을 생략하면 `Asia/Seoul`을 사용한다. 알림 종류는 `DOSE`이며 시각마다 한 건 등록한다. 기존 복약 기간 안에서 다음 시각을 계산해 등록 시 `next_fire_at`에 UTC로 저장한다. 등록·조회 응답의 `nextTriggerAt`은 현재 시각과 복용 기간을 기준으로 계산한 ISO 8601 UTC 시각이며, 남은 일정이 없으면 `null`이다. 삭제된 복용약의 알림은 비활성화한다. 활성 복약 일정은 Web Push 구독이 연결된 기기에 자동 발송한다.
+
+개별 복약 알림 수정은 `PATCH /api/reminders/{reminderId}`에 `{"localTime":"08:30","weekdays":[1,3,5],"active":true}` 세 필드를 모두 보낸다. 기존 시간대를 유지하고 다음 발송 시각을 다시 계산하여 조회와 같은 알림 한 건을 반환한다(200). 비활성 또는 남은 일정이 없으면 `nextTriggerAt`은 null이다. 시각·요일 변경 또는 비활성화 시 대기 중인 기존 발송은 건너뛴다.
+
+`DELETE /api/reminders/{reminderId}`는 선택한 알림과 해당 알림의 발송 기록만 삭제한다(204). 두 요청 모두 CSRF 토큰과 로그인 세션이 필요하다. 잘못된 일정은 400, 타인 소유이거나 삭제된 알림은 404(`REMINDER_NOT_FOUND`)로 응답한다.
 
 ### 복약 웹 푸시
 

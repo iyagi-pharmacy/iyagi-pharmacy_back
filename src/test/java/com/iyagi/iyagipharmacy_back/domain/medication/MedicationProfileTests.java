@@ -12,6 +12,7 @@ import static org.springframework.security.test.web.servlet.request.SecurityMock
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
@@ -524,6 +525,56 @@ class MedicationProfileTests {
                 Boolean.class, medicationId)).isFalse();
         assertThat(jdbc.queryForObject("SELECT next_fire_at FROM medication_reminders WHERE medication_id = ?",
                 LocalDateTime.class, medicationId)).isNull();
+    }
+
+    @Test
+    void managesOnlyTheSelectedOwnedReminderAndCancelsPendingPushes() throws Exception {
+        User owner = user("보호자");
+        var me = auth(owner, User.Role.CONSUMER);
+        var other = auth(user("다른 보호자"), User.Role.CONSUMER);
+        long family = profiles.addFamily(owner, "가족", MedicationProfileService.FamilyRelationship.PARENT).profileId();
+        ZoneId zone = ZoneId.of("Asia/Seoul");
+        LocalDate start = LocalDate.now(zone).plusDays(2);
+        long medication = medications.register(owner, family, null, "가족 약", start, null, null, null, null).medicationId();
+        Instant due = start.atTime(9, 0).atZone(zone).toInstant();
+        long id = dueReminder(medication, due, true);
+        long sibling = dueReminder(medication, due.plusSeconds(3600), false);
+        long subscription = subscriptionId(registerPushEndpoint(owner));
+        jdbc.update("""
+                INSERT INTO medication_push_deliveries
+                    (reminder_id, subscription_id, subscription_version, scheduled_at, status, next_attempt_at)
+                VALUES (?, ?, 1, ?, 'PENDING', ?)
+                """, id, subscription, start.atStartOfDay(), start.atStartOfDay());
+        String path = "/api/reminders/" + id;
+        String body = """
+                {"localTime":"18:30","weekdays":[%d],"active":true}
+                """.formatted(start.getDayOfWeek().getValue());
+        mvc.perform(patch(path).with(other).with(csrf()).contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isNotFound());
+        mvc.perform(delete(path).with(other).with(csrf())).andExpect(status().isNotFound());
+        mvc.perform(delete(path).with(me)).andExpect(status().isForbidden());
+        mvc.perform(patch(path).with(me).with(csrf()).contentType(MediaType.APPLICATION_JSON)
+                .content(body.replace("18:30", "25:00"))).andExpect(status().isBadRequest());
+        assertThat(deliveryStatuses(id)).containsExactly("PENDING");
+
+        Instant next = start.atTime(18, 30).atZone(zone).toInstant();
+        mvc.perform(patch(path).with(me).with(csrf()).contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.nextTriggerAt").value(next.toString()));
+        assertThat(jdbc.queryForObject("SELECT next_fire_at FROM medication_reminders WHERE id = ?",
+                LocalDateTime.class, id)).isEqualTo(LocalDateTime.ofInstant(next, java.time.ZoneOffset.UTC));
+        assertThat(deliveryStatuses(id)).containsExactly("SKIPPED");
+        mvc.perform(patch(path).with(me).with(csrf()).contentType(MediaType.APPLICATION_JSON)
+                .content(body.replace("true", "false"))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.active").value(false))
+                .andExpect(jsonPath("$.data.nextTriggerAt").value(nullValue()));
+        assertThat(jdbc.queryForObject("SELECT next_fire_at FROM medication_reminders WHERE id = ?",
+                LocalDateTime.class, id)).isNull();
+        mvc.perform(delete(path).with(me).with(csrf())).andExpect(status().isNoContent());
+        assertThat(deliveryStatuses(id)).isEmpty();
+        mvc.perform(delete(path).with(me).with(csrf())).andExpect(status().isNotFound());
+        mvc.perform(get("/api/medications/{id}/reminders", medication).with(me))
+                .andExpect(jsonPath("$.data.length()").value(1))
+                .andExpect(jsonPath("$.data[0].reminderId").value(sibling));
     }
 
     @Test

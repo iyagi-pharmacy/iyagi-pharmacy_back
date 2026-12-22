@@ -49,6 +49,7 @@ public enum ErrorCode {
     WEB_PUSH_SUBSCRIPTION_NOT_FOUND(HttpStatus.NOT_FOUND, "WEB_PUSH_SUBSCRIPTION_NOT_FOUND", "푸시 구독을 찾을 수 없습니다."),
     WEB_PUSH_SUBSCRIPTION_EXPIRED(HttpStatus.GONE, "WEB_PUSH_SUBSCRIPTION_EXPIRED", "푸시 구독이 만료되었습니다."),
     WEB_PUSH_SEND_FAILED(HttpStatus.BAD_GATEWAY, "WEB_PUSH_SEND_FAILED", "푸시 발송에 실패했습니다."),
+    REMINDER_NOT_FOUND(HttpStatus.NOT_FOUND, "REMINDER_NOT_FOUND", "복약 알림을 찾을 수 없습니다."),
     MEDICATION_NOT_FOUND(HttpStatus.NOT_FOUND, "MEDICATION_NOT_FOUND", "복용약을 찾을 수 없습니다."),
     MEDICATION_PROFILE_NOT_FOUND(HttpStatus.NOT_FOUND, "MEDICATION_PROFILE_NOT_FOUND", "복약 대상을 찾을 수 없습니다."),
     DRUG_PRODUCT_NOT_FOUND(HttpStatus.NOT_FOUND, "DRUG_PRODUCT_NOT_FOUND", "의약품을 찾을 수 없습니다."),
