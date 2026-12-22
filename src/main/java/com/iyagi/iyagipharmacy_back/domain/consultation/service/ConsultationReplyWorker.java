@@ -60,7 +60,7 @@ public class ConsultationReplyWorker {
     private void sendReply(MessageAccepted event) {
         long roomId = event.conversationId();
         long jobId = event.jobId();
-        boolean saved;
+        boolean saved = false;
         boolean claimed = false;
 
         try {
@@ -70,11 +70,19 @@ public class ConsultationReplyWorker {
             }
 
             claimed = true;
-            var reply = answer(event);
-            // 사진 후보는 화면에서 즉시 선택할 수 있으므로 결과 전송 전에 저장을 확정한다.
             boolean photo = event.fileId() != null;
-            saved = photo && consultationService.saveFinalReply(roomId, jobId, String.join("", reply.chunks()), reply.cards());
-            if (photo && !saved) return;
+            SymptomConsultation.Reply reply;
+            if (photo) {
+                var result = photos.identify(event.userId(), event.fileId());
+                reply = photoReply(result);
+                // 후보 선택 전에 저장을 확정하고, 제목 생성 여부를 판단할 수 있도록 판독 상태도 전달한다.
+                saved = consultationService.saveFinalReply(roomId, jobId, result.message(), reply.cards(), result.status());
+                if (!saved) return;
+            } else {
+                reply = event.selected() != null
+                        ? symptoms.answerSelected(event.question(), event.selected())
+                        : symptoms.answer(event.question(), consultationService.historyBefore(roomId, jobId));
+            }
             for (String chunk : reply.chunks()) {
                 streams.send(roomId, "delta", Map.of("jobId", jobId, "text", chunk));
             }
@@ -96,14 +104,7 @@ public class ConsultationReplyWorker {
         }
     }
 
-    private SymptomConsultation.Reply answer(MessageAccepted event) {
-        if (event.selected() != null) {
-            return symptoms.answerSelected(event.question(), event.selected());
-        }
-        if (event.fileId() == null) {
-            return symptoms.answer(event.question(), consultationService.historyBefore(event.conversationId(), event.jobId()));
-        }
-        var result = photos.identify(event.userId(), event.fileId());
+    private SymptomConsultation.Reply photoReply(PhotoIdentification.Result result) {
         var cards = result.cards().stream().map(candidate -> {
             var source = candidate.sources().getFirst();
             var description = candidate.matchedClues().stream().map(ConsultationCard.Clue::value)

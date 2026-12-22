@@ -24,6 +24,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 import tools.jackson.databind.ObjectMapper;
@@ -55,6 +56,7 @@ class PhotoConversationTests {
     @Autowired LoginSessionService sessions;
     @Autowired ObjectMapper json;
     @MockitoBean TitleModel titles;
+    @MockitoSpyBean ConversationTitles titleJobs;
     @MockitoBean PhotoReader reader;
     @MockitoBean SymptomModel model;
 
@@ -274,6 +276,26 @@ class PhotoConversationTests {
         send(room,owner,ask("implicit",null)).andExpect(status().isAccepted());
         waitForMessages(8);
         mvc.perform(get(room).cookie(owner)).andExpect(jsonPath("$.messages[6].selectedProductId").doesNotExist());
+    }
+
+    @Test
+    void unreadableFirstPhotoSavesAndStreamsGuidanceWithoutSchedulingExternalTitle() throws Exception {
+        complete();
+        when(reader.extract(any())).thenThrow(new PhotoRedactor.Unreadable());
+        var stream = mvc.perform(get(room + "/events").cookie(owner)).andReturn().getResponse();
+        send(room, owner, file.replace("{", "{\"text\":\"외부로 보내면 안 되는 문구\","))
+                .andExpect(status().isAccepted());
+
+        await().atMost(Duration.ofSeconds(6)).untilAsserted(() ->
+                assertThat(stream.getContentAsString(StandardCharsets.UTF_8))
+                        .contains("event:delta", "선명하게 촬영해 주세요", "event:result", "event:done")
+                        .doesNotContain("event:error", "event:title"));
+        mvc.perform(get(room).cookie(owner))
+                .andExpect(jsonPath("$.messages[1].text").value(org.hamcrest.Matchers.containsString("선명하게 촬영해 주세요")))
+                .andExpect(jsonPath("$.title").doesNotExist());
+        // done은 저장 트랜잭션의 커밋 이후 전달되므로 비동기 모델 호출 전의 작업 등록까지 검사한다.
+        verify(titleJobs, never()).schedule(any());
+        verifyNoInteractions(titles);
     }
 
     @Test

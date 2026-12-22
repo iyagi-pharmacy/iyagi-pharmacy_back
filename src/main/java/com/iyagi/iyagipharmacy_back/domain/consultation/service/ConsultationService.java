@@ -466,6 +466,12 @@ public class ConsultationService {
     // 해당 질문의 최종 답변을 처음 저장했으면 true, 이미 저장돼 있으면 false를 반환한다.
     @Transactional
     public boolean saveFinalReply(long conversationId, long jobId, String text, List<ConsultationCard> cards) {
+        return saveFinalReply(conversationId, jobId, text, cards, null);
+    }
+
+    @Transactional
+    public boolean saveFinalReply(long conversationId, long jobId, String text, List<ConsultationCard> cards,
+                                  PhotoIdentification.Status photoStatus) {
         var history = lockHistory(conversationId);
         var question = unfinishedQuestion(history, jobId);
         if (question == null) {
@@ -489,6 +495,10 @@ public class ConsultationService {
         ));
 
         saveHistory(conversationId, history);
+        // 판독 불가 또는 판독 상태가 누락된 사진은 질문과 재촬영 안내를 외부 제목 모델로 보내지 않는다.
+        if (question.get("fileId") != null && (photoStatus == null || photoStatus == PhotoIdentification.Status.UNREADABLE)) {
+            return true;
+        }
         boolean selected = question.get("selectedProductId") != null;
         if (jobId == 1 || (selected && question.get("requestedProductId") != null)) {
             eventPublisher.publishEvent(new ConversationTitles.Request(conversationId,
