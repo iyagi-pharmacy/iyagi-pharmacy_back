@@ -154,6 +154,21 @@ class PhotoFileApiTests {
     }
 
     @Test
+    void verifiesWebpAfterRejectingMislabeledContent() throws Exception {
+        var owner = consumerSession("photo06");
+        // 16 × 16 WebP 이미지
+        var webp = java.util.Base64.getDecoder().decode(
+                "UklGRjoAAABXRUJQVlA4IC4AAACQAQCdASoQABAAAUAmJaACdLoAA5gA/vtV4/+lwf/S4P/pcH/pcH8bss4bpAAA");
+        var url = requestUrl(owner, "image/webp", webp.length);
+        mvc.perform(put(url).cookie(owner).with(csrf()).contentType("image/webp")
+                .content(java.util.Arrays.copyOf(image("png"), webp.length))).andExpect(status().isBadRequest());
+        mvc.perform(put(url).cookie(owner).with(csrf()).contentType("image/webp").content(webp))
+                .andExpect(status().isNoContent());
+        mvc.perform(post(BASE + "/1/complete").cookie(owner).with(csrf())).andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("VERIFIED"));
+    }
+
+    @Test
     void verifiesJpeg() throws Exception {
         var owner = consumerSession("photo05");
         var jpg = image("jpeg");

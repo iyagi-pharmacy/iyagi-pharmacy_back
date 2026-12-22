@@ -300,7 +300,7 @@ def sanitize(data, catalog, ocr):
     if not data or len(data) > MAX_BYTES:
         raise Unreadable()
     with Image.open(io.BytesIO(data)) as source:
-        if source.format not in ("PNG","JPEG") or source.width * source.height > MAX_PIXELS:
+        if source.format not in ("PNG","JPEG","WEBP") or source.width * source.height > MAX_PIXELS:
             raise Unreadable()
         image = ImageOps.exif_transpose(source).convert("RGB")
     image.thumbnail((1600,1600))

@@ -232,14 +232,16 @@ public class ConsultationService {
     public List<ConversationTurn> historyBefore(long roomId, long questionId) {
         String json = jdbc.queryForObject("SELECT messages FROM ai_conversations WHERE id = ?", String.class, roomId);
         List<StoredMessage> entries = objectMapper.readValue(json, new TypeReference<List<StoredMessage>>() {});
+        boolean photo = entries.stream().anyMatch(entry ->
+                entry.messageId() == questionId && "PHOTO".equals(entry.mode()));
         var turns = new ArrayList<ConversationTurn>();
         for (StoredMessage entry : entries) {
             if (entry.messageId() >= questionId) {
                 break;
             }
-            // 증상 상담의 후보 참조가 사진 품목 선택 검증을 우회하지 않도록 문맥을 분리한다.
-            if ("PHOTO".equals(entry.mode())) continue;
-            var candidates = entry.results() == null || !"ASSISTANT".equals(entry.role())
+            // 사진 상담의 일반 질문에는 대화만 전달하고 품목 참조는 명시적인 후보 선택을 거친다.
+            if (photo != "PHOTO".equals(entry.mode())) continue;
+            var candidates = photo || entry.results() == null || !"ASSISTANT".equals(entry.role())
                     ? List.<ConversationTurn.Candidate>of()
                     : entry.results().stream().map(c -> new ConversationTurn.Candidate(c.productId(), c.title())).toList();
             String text = entry.text() == null ? "" : entry.text();

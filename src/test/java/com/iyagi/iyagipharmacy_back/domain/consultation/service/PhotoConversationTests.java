@@ -173,6 +173,24 @@ class PhotoConversationTests {
     }
 
     @Test
+    void acceptsGeneralQuestionsOnlyAfterPhotoMessageAndAllowsMorePhotos() throws Exception {
+        complete();
+        send(room,owner,ask("invalid",11L).replace("{","{\"fileId\":1,")).andExpect(status().isBadRequest());
+        send(room,owner,ask("first",null)).andExpect(status().isBadRequest());
+        send(room,owner,file.replace("{","{\"text\":\"포장 사진입니다\",")).andExpect(status().isAccepted());
+        waitForMessages(2);
+        send(room,owner,ask("general",null)).andExpect(status().isAccepted());
+        waitForMessages(4);
+        verify(model).plan(anyString(), argThat(turns -> turns.size() == 2
+                && turns.getFirst().text().equals("포장 사진입니다") && turns.getLast().candidates().isEmpty()));
+        send(room,owner,file.replace("photo-1","photo-2")).andExpect(status().isAccepted());
+        waitForMessages(6);
+        send(room,owner,file.replace("photo-1","photo-3").replace("{","{\"text\":\"뒷면입니다\","))
+                .andExpect(status().isAccepted());
+        waitForMessages(8);
+    }
+
+    @Test
     void rejectsWrongOwnerUnverifiedFilesOtherRoomsAndInvalidSelections() throws Exception {
         send(room,owner,file).andExpect(status().isBadRequest());
         complete();
@@ -184,7 +202,7 @@ class PhotoConversationTests {
         waitForMessages(2);
         send(create(owner),owner,ask("other",11L)).andExpect(status().isBadRequest());
         send(room,owner,ask("foreign",33L)).andExpect(status().isBadRequest());
-        send(room,owner,ask("none",null)).andExpect(status().isBadRequest());
+        send(create(owner),owner,ask("none",null)).andExpect(status().isBadRequest());
         send(room,owner,ask("mixed",11L).replace("{","{\"fileId\":1,")).andExpect(status().isBadRequest());
         send(room,owner,ask("array",11L).replace("{","{\"productIds\":[11],")).andExpect(status().isBadRequest());
         send(room,owner,ask("photo-1",11L)).andExpect(status().isBadRequest());
@@ -207,7 +225,9 @@ class PhotoConversationTests {
         await().atMost(Duration.ofSeconds(6)).untilAsserted(() -> assertThat(stream.getContentAsString())
                 .contains("event:result","\"cards\":[]","event:done").doesNotContain("event:error"));
         send(room,owner,ask("old",11L)).andExpect(status().isBadRequest());
-        send(room,owner,ask("implicit",null)).andExpect(status().isBadRequest());
+        send(room,owner,ask("implicit",null)).andExpect(status().isAccepted());
+        waitForMessages(8);
+        mvc.perform(get(room).cookie(owner)).andExpect(jsonPath("$.messages[6].selectedProductId").doesNotExist());
     }
 
     @Test

@@ -35,6 +35,7 @@ public class LocalFileStorageService implements FileStorageService {
         String extension = switch (contentType == null ? "" : contentType.toLowerCase(Locale.ROOT)) {
             case "image/jpeg" -> ".jpg";
             case "image/png" -> ".png";
+            case "image/webp" -> ".webp";
             case "application/pdf" -> ".pdf";
             default -> "";
         };
