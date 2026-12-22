@@ -100,6 +100,8 @@ public class User {
     public String getPasswordHash() { return passwordHash; }
     public String getNickname() { return nickname; }
     public String getFullName() { return fullName; }
+    public String getEmail() { return email; }
+    public String getProfileImageStorageKey() { return profileImageStorageKey; }
     public String getRegionCode() { return regionCode; }
     public LocalDate getBirthDate() { return birthDate; }
 

@@ -20,6 +20,8 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.options;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.iyagi.iyagipharmacy_back.domain.auth.service.SignupEmailVerificationService;
@@ -409,6 +411,25 @@ class SignupApiTests {
         assertThat(key).startsWith("profile-images/").endsWith(format.equals("jpeg") ? ".jpg" : ".png");
         Path stored = storageRoot.resolve(key);
         assertThat(Files.readAllBytes(stored)).isEqualTo(photo.getBytes());
+
+        // 가입 때 저장한 사진은 로그인한 본인만 조회할 수 있다.
+        String imageUrl = "/api/auth/me/profile-image";
+        mvc.perform(get(imageUrl)).andExpect(status().isUnauthorized());
+        var login = mvc.perform(post("/api/auth/login").contentType(MediaType.APPLICATION_JSON)
+                        .content(JSON.writeValueAsBytes(Map.of(
+                                "loginId", loginId, "password", PASSWORD, "autoLogin", false))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.profileImageUrl").value(imageUrl))
+                .andReturn().getResponse();
+        var cookie = login.getCookie("IYAGI_SESSION");
+        mvc.perform(get("/api/auth/me").cookie(cookie))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.profileImageUrl").value(imageUrl));
+        mvc.perform(get(imageUrl).cookie(cookie))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(content().contentType("image/" + format))
+                .andExpect(content().bytes(photo.getBytes()));
 
         // 테스트 중간에 트랜잭션을 끝내 완료 콜백이 실행된 바로 다음 상태를 확인한다.
         TestTransaction.flagForRollback();

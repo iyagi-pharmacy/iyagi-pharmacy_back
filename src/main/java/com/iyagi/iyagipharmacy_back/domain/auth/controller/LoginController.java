@@ -2,7 +2,10 @@ package com.iyagi.iyagipharmacy_back.domain.auth.controller;
 
 import com.iyagi.iyagipharmacy_back.domain.auth.service.LoginSessionService;
 import com.iyagi.iyagipharmacy_back.domain.user.entity.User;
+import com.iyagi.iyagipharmacy_back.global.exception.BusinessException;
+import com.iyagi.iyagipharmacy_back.global.exception.ErrorCode;
 import com.iyagi.iyagipharmacy_back.global.response.ApiResponse;
+import com.iyagi.iyagipharmacy_back.global.storage.FileStorageService;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
@@ -11,8 +14,13 @@ import jakarta.validation.constraints.NotNull;
 import java.time.Duration;
 import java.time.LocalDate;
 import java.util.List;
+import org.springframework.core.io.Resource;
+import org.springframework.http.CacheControl;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.web.csrf.CsrfToken;
 import org.springframework.web.bind.annotation.CookieValue;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -24,14 +32,18 @@ import org.springframework.web.bind.annotation.RestController;
 @RestController
 public class LoginController {
     public static final String COOKIE_NAME = "IYAGI_SESSION";
+    private static final String PROFILE_IMAGE_PATH = "/api/auth/me/profile-image";
     private final LoginSessionService sessions;
     private final JdbcTemplate jdbc;
     private final SessionCookie cookie;
+    private final FileStorageService storage;
 
-    public LoginController(LoginSessionService sessions, JdbcTemplate jdbc, SessionCookie cookie) {
+    public LoginController(LoginSessionService sessions, JdbcTemplate jdbc, SessionCookie cookie,
+                           FileStorageService storage) {
         this.sessions = sessions;
         this.jdbc = jdbc;
         this.cookie = cookie;
+        this.storage = storage;
     }
 
     /** 아이디와 비밀번호가 맞으면 설정한 유지 기간의 HttpOnly 쿠키를 발급한다. */
@@ -42,10 +54,33 @@ public class LoginController {
         return ApiResponse.success(info(issued.user()));
     }
 
-    /** 쿠키가 가리키는 현재 사용자의 역할과 담당 약국을 반환한다. */
+    /** 현재 사용자의 마이페이지 표시 정보, 역할, 담당 약국을 반환한다. */
     @GetMapping("/api/auth/me")
     public ApiResponse<UserInfo> me(@CookieValue(name = COOKIE_NAME, required = false) String token) {
         return ApiResponse.success(info(sessions.currentUser(token)));
+    }
+
+    /** 세션에서 확인한 본인의 프로필 사진을 비공개 저장소에서 내려준다. */
+    @GetMapping(PROFILE_IMAGE_PATH)
+    public ResponseEntity<Resource> profileImage(@AuthenticationPrincipal User user) {
+        String key = user.getProfileImageStorageKey();
+        MediaType type;
+        if (key != null && key.endsWith(".png")) {
+            type = MediaType.IMAGE_PNG;
+        } else if (key != null && (key.endsWith(".jpg") || key.endsWith(".jpeg"))) {
+            type = MediaType.IMAGE_JPEG;
+        } else {
+            throw new BusinessException(ErrorCode.PROFILE_IMAGE_NOT_FOUND);
+        }
+        try {
+            return ResponseEntity.ok().cacheControl(CacheControl.noStore()).contentType(type).body(storage.load(key));
+        } catch (BusinessException exception) {
+            // 저장소에서 파일이 사라진 경우에도 프로필 사진 없음으로 응답한다.
+            if (exception.getErrorCode() == ErrorCode.PARTNERSHIP_DOCUMENT_NOT_FOUND) {
+                throw new BusinessException(ErrorCode.PROFILE_IMAGE_NOT_FOUND);
+            }
+            throw exception;
+        }
     }
 
     /** 세션 유무와 관계없이 쿠키를 만료시키고 가능한 서버 세션을 철회한다. */
@@ -72,12 +107,15 @@ public class LoginController {
             pharmacyId = ids.isEmpty() ? null : ids.getFirst();
         }
         LocalDate birthDate = user.getBirthDate();
+        // 사진이 등록된 계정에만 본인 사진 조회 URL을 제공한다.
+        String profileImageUrl = user.getProfileImageStorageKey() == null ? null : PROFILE_IMAGE_PATH;
         return new UserInfo(user.getId(), user.getLoginId(), user.getFullName(), user.getNickname(), user.getRole(), pharmacyId,
-                user.getRegionCode(), birthDate, birthDate == null ? null : User.ageInKorea(birthDate));
+                user.getRegionCode(), birthDate, birthDate == null ? null : User.ageInKorea(birthDate),
+                user.getEmail(), profileImageUrl);
     }
 
     public record LoginRequest(@NotBlank String loginId, @NotBlank String password, @NotNull Boolean autoLogin) { }
     public record UserInfo(Long id, String loginId, String fullName, String nickname, User.Role role, Long pharmacyId,
-                           String regionCode, LocalDate birthDate, Integer age) { }
+                           String regionCode, LocalDate birthDate, Integer age, String email, String profileImageUrl) { }
     public record CsrfInfo(String headerName, String token) { }
 }
