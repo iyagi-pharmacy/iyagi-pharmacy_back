@@ -18,7 +18,9 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.core.io.FileSystemResource;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
@@ -43,6 +45,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class InteractionConversationTests {
     @Autowired MockMvc mvc;
     @Autowired JdbcTemplate db;
+    @Autowired InteractionEvidence evidence;
     @Autowired UserRepository users;
     @Autowired LoginSessionService sessions;
     @Autowired ObjectMapper mapper;
@@ -61,6 +64,23 @@ class InteractionConversationTests {
     @BeforeAll
     static void prepareDur(@Autowired JdbcTemplate db) {
         db.update("INSERT INTO drug_products(id,item_code,name) VALUES (11,'01','약1'),(22,'02','약2'),(33,'03','약3')");
+        new ResourceDatabasePopulator(new FileSystemResource("docs/sql/052-drug-product-ingredients.sql"))
+                .execute(db.getDataSource());
+        db.update("""
+                UPDATE drug_products SET source_url=CONCAT('https://nedrug.mfds.go.kr/pbp/CCBBB01/getItemDetail?itemSeq=',item_code)
+                """);
+        db.update("""
+                UPDATE drug_products SET manufacturer='제조사 가', indications='효능 원문', directions='용법 원문',
+                  precautions=?, interactions='전용 상호작용 원문', adverse_effects='부작용 원문' WHERE id=11
+                """, "1. 주의사항\n주의 원문\n2. 상호작용\n별도 문단");
+        db.update("UPDATE drug_products SET precautions=? WHERE id=22",
+                "1. 주의사항\n다른 주의사항\n2. 상호작용\n병용 주의 원문\n3. 이상반응\n이상반응 원문");
+        db.update("""
+                INSERT INTO drug_product_ingredients(product_id,ingredient_code,ingredient_name,amount,unit,basis,source_url)
+                VALUES (11,'M2','성분나',25,'밀리그램','1정','https://nedrug.mfds.go.kr/pbp/CCBBB01/getItemDetail?itemSeq=01'),
+                       (11,'M1','성분가',0.5,'그램','1정','https://nedrug.mfds.go.kr/pbp/CCBBB01/getItemDetail?itemSeq=01'),
+                       (22,'M3','성분다',NULL,NULL,NULL,'https://nedrug.mfds.go.kr/pbp/CCBBB01/getItemDetail?itemSeq=02')
+                """);
         db.execute("CREATE TABLE dur_sync(id INT, status VARCHAR, source_name VARCHAR, source_url VARCHAR, data_as_of DATE)");
         db.execute("CREATE TABLE dur_products(product_id BIGINT, sync_id INT)");
         db.execute("""
@@ -100,6 +120,38 @@ class InteractionConversationTests {
         await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> mvc.perform(get(room).cookie(owner))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.messages.length()").value(index + 1))
                 .andExpect(jsonPath("$.messages[" + index + "].text").value(containsString(expected))));
+    }
+
+    @Test
+    void keepsIngredientsAmountsAndOfficialSectionsWithTheSelectedProduct() {
+        var pair = evidence.load(List.of(22L, 11L));
+        var first = pair.getFirst();
+        assertThat(first.productId()).isEqualTo(22L);
+        assertThat(first.ingredients()).singleElement().satisfies(item -> {
+            assertThat(item.name()).isEqualTo("성분다");
+            assertThat(item.amount()).isNull();
+            assertThat(item.unit()).isNull();
+            assertThat(item.basis()).isNull();
+            assertThat(item.sourceUrl()).isEqualTo(first.sourceUrl());
+        });
+        assertThat(first.excerpts()).filteredOn(e -> e.field() == SymptomModel.Field.interactions)
+                .extracting(SymptomModel.Excerpt::text).containsExactly("상호작용 — 병용 주의 원문");
+        assertThat(first.excerpts()).filteredOn(e -> e.field() == SymptomModel.Field.adverseEffects)
+                .extracting(SymptomModel.Excerpt::text).containsExactly("이상반응 — 이상반응 원문");
+
+        var second = pair.getLast();
+        assertThat(second.manufacturer()).isEqualTo("제조사 가");
+        assertThat(second.sourceUrl()).endsWith("itemSeq=01");
+        assertThat(second.ingredients()).extracting(InteractionEvidence.Ingredient::code).containsExactly("M1", "M2");
+        assertThat(second.ingredients().getFirst().amount()).isEqualByComparingTo("0.5");
+        assertThat(second.ingredients().getFirst().unit()).isEqualTo("그램");
+        assertThat(second.ingredients().getLast().amount()).isEqualByComparingTo("25");
+        assertThat(second.ingredients().getLast().basis()).isEqualTo("1정");
+        assertThat(second.excerpts()).extracting(SymptomModel.Excerpt::text)
+                .containsExactly("효능 원문", "용법 원문", "주의사항 — 주의 원문", "부작용 원문", "전용 상호작용 원문");
+        var missing = evidence.load(List.of(11L, 33L)).getLast();
+        assertThat(missing.ingredients()).isEmpty();
+        assertThat(missing.excerpts()).isEmpty();
     }
 
     @Test
@@ -165,6 +217,7 @@ class InteractionConversationTests {
                         .doesNotContain("event:error"));
         String events = stream.getContentAsString(StandardCharsets.UTF_8);
         assertThat(events).containsOnlyOnce("event:result").containsOnlyOnce("event:done");
+        assertThat(events).contains("약1", second == 22 ? "약2" : "약3").doesNotContain("ID 11");
         String payload = events.substring(events.indexOf("event:result")).lines()
                 .filter(line -> line.startsWith("data:")).findFirst().orElseThrow().substring(5);
         var result = mapper.readTree(payload);
@@ -185,7 +238,10 @@ class InteractionConversationTests {
                 .andExpect(jsonPath("$.messages.length()").value(2))
                 .andExpect(jsonPath("$.results.length()").value(1))
                 .andExpect(jsonPath("$.results[0].messageId").value(2)).andReturn().getResponse();
-        var restored = mapper.readTree(detail.getContentAsByteArray()).at("/results/0");
+        var history = mapper.readTree(detail.getContentAsByteArray());
+        assertThat(history.at("/messages/1/text").asText()).contains("약1", second == 22 ? "약2" : "약3")
+                .doesNotContain("ID ", "11, " + second);
+        var restored = history.at("/results/0");
         for (String field : List.of("result", "reason", "sources", "dataAsOf")) {
             assertThat(card.required(field)).isEqualTo(data.required(field));
             assertThat(restored.required(field)).isEqualTo(data.required(field));

@@ -56,11 +56,16 @@ final class DrugSummary {
         sections.put(field, lines);
     }
 
-    String render(String name, String question, SymptomModel model, boolean overview) {
-        if (source == null) return name + "\n해당 품목에서 요청하신 항목의 공식 자료를 찾지 못했어요.";
+    List<SymptomModel.Excerpt> excerpts() {
         var choices = new ArrayList<SymptomModel.Excerpt>();
         sections.forEach((field, lines) -> lines.stream().limit(120).forEach(line ->
                 choices.add(new SymptomModel.Excerpt(choices.size() + 1, field, line))));
+        return List.copyOf(choices);
+    }
+
+    String render(String name, String question, SymptomModel model, boolean overview) {
+        if (source == null) return name + "\n해당 품목에서 요청하신 항목의 공식 자료를 찾지 못했어요.";
+        var choices = excerpts();
         List<Integer> picks = List.of();
         boolean fallback = choices.size() <= 1;
         if (!fallback) {

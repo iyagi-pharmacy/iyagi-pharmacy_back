@@ -15,11 +15,14 @@ class InteractionConsultation {
     private final InteractionService interactions;
     private final ObjectMapper mapper;
     private final SymptomModel model;
+    private final InteractionEvidence evidence;
 
-    InteractionConsultation(InteractionService interactions, ObjectMapper mapper, SymptomModel model) {
+    InteractionConsultation(InteractionService interactions, ObjectMapper mapper, SymptomModel model,
+                            InteractionEvidence evidence) {
         this.interactions = interactions;
         this.mapper = mapper;
         this.model = model;
+        this.evidence = evidence;
     }
 
     static List<Long> idsOf(Map<String, Object> entry) {
@@ -70,7 +73,11 @@ class InteractionConsultation {
         var result = context.result();
         var reselect = SymptomConsultation.Reply.text("병용 여부를 확인할 두 의약품을 다시 선택해 주세요.");
         if (result == null) return reselect;
-        String pair = "선택한 두 품목(ID " + context.productIds().getFirst() + ", " + context.productIds().getLast() + ")";
+        // 접수 트랜잭션이 끝난 뒤 선택한 두 품목만 읽는다. DUR 판정은 저장한 시점의 값을 유지한다.
+        var products = evidence.load(context.productIds());
+        String pair = products.size() == 2
+                ? "‘" + products.getFirst().name() + "’ 및 ‘" + products.getLast().name() + "’"
+                : "선택한 두 의약품";
         String explanation = switch (result.result()) {
             case RULE_MATCHED -> pair + "에 식약처 병용금기 규칙이 적용됩니다.\n금기 근거는 다음과 같습니다.\n" + result.reason();
             case NO_RULE_FOUND -> pair + "에 대해 " + result.reason();
