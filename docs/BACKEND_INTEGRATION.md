@@ -394,13 +394,30 @@ PATCH  /api/medication-profiles/{profileId}
 GET    /api/medication-profiles/{profileId}/medications
 POST   /api/medication-profiles/{profileId}/medications
 GET    /api/medications/{medicationId}
-PATCH  /api/medications/{medicationId}
+PUT    /api/medications/{medicationId}
 GET    /api/medications/{medicationId}/reminders
 POST   /api/medications/{medicationId}/reminders
 PATCH  /api/reminders/{reminderId}
 ```
 
-요일은 프론트의 배열 또는 서버의 `weekdays_mask` 중 하나로 계약을 확정한다. 시간대와 현지 시각을 함께 저장하고 `next_trigger_at`은 서버에서 계산한다.
+복용약 사진 기능 배포 전에는 백엔드가 사용하는 MySQL에 [053 복용약 사진 저장 키 SQL](sql/053-medication-image.sql)을 한 번 적용한다. `user_medications.image_storage_key`가 이미 존재하면 컬럼 추가는 건너뛴다. 이 컬럼은 첨부 파일의 비공개 저장 키를 보관한다. 기존 복용약과 사진 없이 등록한 복용약은 `NULL`이며 화면에서 기본 이미지를 표시한다.
+
+복용약 등록은 사진 없이 기존 JSON 요청을 지원한다. 사진을 첨부하려면 동일한 POST 경로에 `multipart/form-data`로 복용약 JSON을 담은 `medication` 파트와 선택적 `image` 파일 파트(JPG 또는 PNG 한 장, 최대 5 MB)를 전송한다. 등록과 목록 응답의 `imageUrl`은 첨부 사진이 있으면 `/api/medications/{medicationId}/image`, 없으면 `null`이다. 사진 조회는 복용약 소유자에게 허용한다.
+
+복용약 상세 GET과 수정 PUT은 목록 항목과 같은 필드를 `data`에 반환한다. PUT에서는 기존 복약 대상을 유지한다. JSON 요청은 기존 사진을 유지하고, 멀티파트의 `image` 파일은 사진을 교체한다. 요청의 `removeImage: true`로 사진을 삭제할 수 있으며, 파일과 삭제 요청을 함께 보내면 `400 INVALID_MEDICATION_IMAGE`를 반환한다.
+
+복약 알림 등록은 `localTime`(`HH:mm`)과 `weekdays`(월요일 1~일요일 7 배열)를 받는다. `timeZone`을 생략하면 `Asia/Seoul`을 사용한다. 알림 종류는 `DOSE`이며 시각마다 한 건 등록한다. 기존 복약 기간 안에서 다음 시각을 계산해 등록 시 `next_fire_at`에 UTC로 저장한다. 등록·조회 응답의 `nextTriggerAt`은 현재 시각과 복용 기간을 기준으로 계산한 ISO 8601 UTC 시각이며, 남은 일정이 없으면 `null`이다. 삭제된 복용약의 알림은 비활성화한다. 활성 복약 일정은 Web Push 구독이 연결된 기기에 자동 발송한다.
+
+### 복약 웹 푸시
+
+- 백엔드 실행 환경의 `WEB_PUSH_VAPID_PUBLIC_KEY`, `WEB_PUSH_VAPID_PRIVATE_KEY`, `WEB_PUSH_VAPID_SUBJECT`로 서버를 설정한다.
+- 로그인 후 `GET /api/web-push/public-key`의 `data.publicKey`를 브라우저 구독에 사용한다.
+- `PUT /api/web-push/subscriptions`에 브라우저의 `endpoint`와 `keys.p256dh`, `keys.auth`를 보내면 `data.subscriptionId`와 `data.active`가 반환된다. 같은 브라우저에서는 로그인 직후 다시 등록해 현재 계정에 연결한다.
+- 로그아웃 전에 `DELETE /api/web-push/subscriptions/{subscriptionId}`로 연결을 해제한다. 성공 응답은 `204 No Content`다.
+- `POST /api/web-push/subscriptions/{subscriptionId}/test`에 요청 본문 없이 호출한다. `data.accepted`가 `true`이면 푸시 서비스가 요청을 수락한 상태다. 등록·해제·발송에 기존 세션 쿠키와 CSRF 헤더를 사용한다.
+- 테스트 payload는 `{"title":"복약 알림 테스트","body":"테스트 알림입니다.","url":"/reminders"}`다. 자동 복약 알림은 같은 payload 필드에 `{"title":"복약 시간이에요","body":"등록한 복약 일정을 확인해 주세요.","url":"/medications/12"}`처럼 복용약 상세 경로를 담는다.
+
+스케줄러는 30초마다 만기 일정을 확인하며 `web_push_subscriptions`, `medication_push_deliveries`가 필요하다. 발송 회차는 알림 ID, 예정 시각(UTC), 구독 ID의 조합으로 식별한다. 네트워크 오류, 408, 429, 5xx는 실패한 구독에 한해 최대 3회 시도하고, 예정 시각이 15분 넘게 지난 건은 발송 대상에서 제외한다. 이미 보낸 구독은 재시도하지 않는다. 푸시 서비스가 수락한 직후 DB 커밋 전에 서버가 중단되면 같은 기기에 다시 발송될 수 있다.
 
 ### 공식 약 정보·AI
 

@@ -7,6 +7,7 @@ import com.iyagi.iyagipharmacy_back.domain.user.repository.UserRepository;
 import com.iyagi.iyagipharmacy_back.global.exception.BusinessException;
 import com.iyagi.iyagipharmacy_back.global.exception.ErrorCode;
 import com.iyagi.iyagipharmacy_back.global.storage.FileStorageService;
+import com.iyagi.iyagipharmacy_back.global.storage.ImageUploadValidator;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -36,7 +37,7 @@ public class ProfileService {
             throw new BusinessException(ErrorCode.INVALID_REGION_CODE);
         }
         if (image != null) {
-            ProfileImageValidator.validate(image);
+            ImageUploadValidator.validate(image, ErrorCode.INVALID_PROFILE_IMAGE);
         }
 
         User user = users.findForProfileUpdate(userId)

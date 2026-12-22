@@ -9,6 +9,7 @@ import com.iyagi.iyagipharmacy_back.domain.user.repository.UserRepository;
 import com.iyagi.iyagipharmacy_back.global.exception.BusinessException;
 import com.iyagi.iyagipharmacy_back.global.exception.ErrorCode;
 import com.iyagi.iyagipharmacy_back.global.storage.FileStorageService;
+import com.iyagi.iyagipharmacy_back.global.storage.ImageUploadValidator;
 import com.iyagi.iyagipharmacy_back.domain.user.repository.SocialAccountRepository;
 import com.iyagi.iyagipharmacy_back.domain.auth.dto.SocialIdentity;
 import java.nio.charset.StandardCharsets;
@@ -111,7 +112,7 @@ public class SignupService {
             throw new BusinessException(ErrorCode.SIGNUP_DUPLICATE_EMAIL);
         }
         if (profileImage != null) {
-            ProfileImageValidator.validate(profileImage);
+            ImageUploadValidator.validate(profileImage, ErrorCode.INVALID_PROFILE_IMAGE);
         }
 
         // 비밀번호 원문 대신 해시를 저장하고, 사용자 PK를 기준으로 약관 동의를 연결한다.
