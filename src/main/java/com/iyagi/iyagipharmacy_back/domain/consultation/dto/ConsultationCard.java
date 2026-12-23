@@ -18,18 +18,23 @@ public record ConsultationCard(
         @JsonInclude(JsonInclude.Include.NON_NULL) List<Long> productIds,
         @JsonInclude(JsonInclude.Include.NON_NULL) InteractionResult.Result result,
         @JsonInclude(JsonInclude.Include.NON_NULL) String reason,
-        LocalDate dataAsOf
+        LocalDate dataAsOf,
+        @JsonInclude(JsonInclude.Include.NON_NULL) InteractionReview review
 ) {
     public record Clue(String field, String value) {}
+    // DUR 판정과 각 품목의 허가 근거를 분리해 이전 상담을 열 때도 같은 비교 결과를 보여 준다.
+    public record InteractionReview(List<String> sharedIngredients, List<DrugReview> drugs) {}
+    public record DrugReview(long productId, String name, List<String> ingredients,
+                             String sourceUrl, List<String> notices) {}
     public record Source(String name, String url) {}
 
     public ConsultationCard(Long productId, String title, String description, String sourceName, String sourceUrl,
                             String precautions, String directions, String adverseEffects) {
         this(productId, title, description, sourceName, sourceUrl, precautions, directions, adverseEffects,
-                null, null, null, null, null, null, null, null);
+                null, null, null, null, null, null, null, null, null);
     }
 
-    public static ConsultationCard interaction(List<Long> ids, InteractionResult evidence) {
+    public static ConsultationCard interaction(List<Long> ids, InteractionResult evidence, InteractionReview review) {
         String title = switch (evidence.result()) {
             case RULE_MATCHED -> "병용금기 규칙 확인";
             case NO_RULE_FOUND -> "조회 범위 내 병용금기 규칙 없음";
@@ -40,6 +45,6 @@ public record ConsultationCard(
         return new ConsultationCard(null, title, evidence.reason(),
                 source == null ? null : source.name(), source == null ? null : source.url(),
                 null, null, null, null, "INTERACTION", null, sources,
-                ids, evidence.result(), evidence.reason(), evidence.dataAsOf());
+                ids, evidence.result(), evidence.reason(), evidence.dataAsOf(), review);
     }
 }

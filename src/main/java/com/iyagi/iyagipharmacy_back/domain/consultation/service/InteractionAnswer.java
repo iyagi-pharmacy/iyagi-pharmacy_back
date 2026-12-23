@@ -1,5 +1,7 @@
 package com.iyagi.iyagipharmacy_back.domain.consultation.service;
 
+import com.iyagi.iyagipharmacy_back.domain.consultation.dto.ConsultationCard.DrugReview;
+import com.iyagi.iyagipharmacy_back.domain.consultation.dto.ConsultationCard.InteractionReview;
 import com.iyagi.iyagipharmacy_back.domain.consultation.service.InteractionEvidence.Ingredient;
 import com.iyagi.iyagipharmacy_back.domain.consultation.service.InteractionEvidence.Product;
 import com.iyagi.iyagipharmacy_back.domain.consultation.service.SymptomModel.Excerpt;
@@ -13,6 +15,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 import java.util.stream.Collectors;
 
 /** 모델은 답변 주제와 문단을 고르고, 판정·수치·인용문은 서버의 공식 자료에서만 구성한다. */
@@ -28,6 +31,7 @@ final class InteractionAnswer {
     private final InteractionResult result;
     private final String pair;
     private final int requestedMedicine;
+    private final InteractionReview review;
 
     InteractionAnswer(List<Product> products, InteractionResult result) {
         this(products, result, "");
@@ -47,33 +51,78 @@ final class InteractionAnswer {
                 .map(m -> m.group().replaceFirst("(은|는|이|가|을|를|에|도|과|와)$", ""))
                 .filter(word -> word.length() >= 2).distinct().limit(12).toList();
         var inputs = new ArrayList<Medicine>();
+        var reviews = new ArrayList<DrugReview>();
+        var shared = new LinkedHashSet<String>();
         for (int i = 0; i < products.size(); i++) {
             var product = products.get(i);
             var other = products.get(1 - i);
             var passages = new ArrayList<Excerpt>();
+            var names = other.ingredients().stream().filter(item -> item.code() != null && !item.code().isBlank())
+                    .filter(item -> product.ingredients().stream().noneMatch(own -> item.code().equals(own.code())))
+                    .map(Ingredient::name).toList();
+            var crossReferences = referencePattern(other.name(), names);
+            var allReferences = referencePattern(other.name(), other.ingredients().stream().map(Ingredient::name).toList());
+            if (i == 0) {
+                for (var item : product.ingredients()) {
+                    if (item.code() != null && !item.code().isBlank()
+                            && other.ingredients().stream().anyMatch(b -> item.code().equals(b.code()))) {
+                        shared.add(item.name());
+                    }
+                }
+            }
+            // 성분이 양쪽에 있으면 자기 약의 설명일 수 있으므로 교차 근거로 중복 집계하지 않는다.
+            var notices = product.excerpts().stream()
+                    .filter(e -> e.field() == Field.interactions || e.field() == Field.precautions)
+                    .filter(e -> e.field() == Field.interactions || COMBINATION.matcher(e.text()).find())
+                    .map(Excerpt::text).filter(text -> !DOSING.matcher(text).find())
+                    .filter(text -> crossReferences.matcher(text).find())
+                    .distinct().limit(2).toList();
+            var ingredients = product.ingredients().stream().map(InteractionAnswer::ingredient).toList();
+            reviews.add(new DrugReview(product.productId(), product.name(), ingredients, product.sourceUrl(), notices));
             // 긴 허가문서가 다른 품목의 근거를 밀어내지 않게 항목별로 제한한다.
             for (var field : List.of(Field.interactions, Field.precautions, Field.adverseEffects, Field.effects)) {
+                var relevance = new java.util.HashMap<Integer, Integer>();
                 product.excerpts().stream().filter(e -> e.field() == field)
                         .filter(e -> !DOSING.matcher(e.text()).find())
-                        .sorted(java.util.Comparator.comparingInt((Excerpt e) ->
-                                (mentions(e.text(), other) ? 20 : 0)
-                                + (int) keywords.stream().filter(e.text()::contains).count()).reversed())
+                        .sorted(java.util.Comparator.comparingInt((Excerpt e) -> relevance.computeIfAbsent(e.number(),
+                                ignored -> (allReferences.matcher(e.text()).find() ? 20 : 0)
+                                        + (int) keywords.stream().filter(e.text()::contains).count())).reversed())
                         .limit(8).forEach(passages::add);
             }
             inputs.add(new Medicine(product.name(), product.manufacturer(), product.sourceUrl(),
-                    product.ingredients().stream().map(InteractionAnswer::ingredient).toList(), passages));
+                    ingredients, passages));
         }
         this.medicines = List.copyOf(inputs);
+        this.review = new InteractionReview(List.copyOf(shared), List.copyOf(reviews));
     }
 
     SymptomModel.InteractionEvidenceInput input(boolean followUp, List<InteractionConsultation.Exchange> history) {
         return new SymptomModel.InteractionEvidenceInput(medicines, result, followUp, history);
     }
 
+    InteractionReview review() {
+        if (result.result() == Result.RULE_MATCHED && review.sharedIngredients().isEmpty()
+                && review.drugs().stream().allMatch(drug -> drug.notices().isEmpty())) return null;
+        return review;
+    }
+
+    private static final Pattern COMBINATION = Pattern.compile("병용|함께|같이|동시|상호작용|투여 중|복용 중");
+
+    // '리튬'을 '탄산리튬'으로, '아스피린'을 다른 복합 명칭으로 임의 확장하지 않는다.
+    private static Pattern referencePattern(String product, List<String> ingredients) {
+        String alternatives = Stream.concat(Stream.of(product), ingredients.stream())
+                .filter(name -> name != null && name.strip().length() >= 2)
+                .map(name -> name.strip().replaceAll("\\h+", " ")).distinct()
+                .map(name -> Pattern.quote(name).replace(" ", "\\E\\h*\\Q"))
+                .collect(Collectors.joining("|"));
+        if (alternatives.isEmpty()) return Pattern.compile("(?!)");
+        return Pattern.compile("(?iu)(?<![가-힣a-z0-9])(?:" + alternatives + ")"
+                + "(?=(?:과|와|을|를|이|가|은|는|의|에|도|으로|로)?(?:$|[^가-힣a-z0-9]))");
+    }
+
     private static boolean mentions(String text, Product other) {
-        String normalized = compact(text);
-        return normalized.contains(compact(other.name())) || other.ingredients().stream()
-                .anyMatch(i -> !i.name().isBlank() && normalized.contains(compact(i.name())));
+        return referencePattern(other.name(), other.ingredients().stream().map(Ingredient::name).toList())
+                .matcher(text).find();
     }
 
     private static String compact(String value) {
@@ -88,10 +137,15 @@ final class InteractionAnswer {
 
     String render(InteractionPlan plan) {
         String verdict = switch (result.result()) {
-            case RULE_MATCHED -> pair + "은 식약처 DUR에서 함께 사용하면 안 되는 병용금기 조합으로 확인됐어요.";
-            case NO_RULE_FOUND -> pair + "의 병용금기 규칙은 조회 범위에서 확인되지 않았어요. 함께 복용해도 안전하다는 뜻은 아닙니다.";
-            case UNDETERMINED -> pair + "의 DUR 자료가 부족해 병용 여부를 판단할 수 없습니다. 두 약의 포장이나 처방전을 약사에게 보여 주세요.";
+            case RULE_MATCHED -> "두 약은 함께 쓰면 안 돼요. 식약처 DUR에서 병용금기로 확인된 조합이에요.\n" + pair;
+            case NO_RULE_FOUND -> "이번 조회 결과가 함께 복용해도 안전하다는 뜻은 아닙니다.";
+            case UNDETERMINED -> result.dataAsOf() != null && !result.sources().isEmpty()
+                    ? pair + "\n" + result.reason()
+                    : pair + "의 DUR 자료가 부족해 병용 여부를 판단할 수 없습니다. 두 약의 포장이나 처방전을 약사에게 보여 주세요.";
         };
+        if (result.result() == Result.NO_RULE_FOUND) {
+            return noRuleAnswer(plan, verdict);
+        }
         String fallback = verdict + (result.result() == Result.RULE_MATCHED ? "\n" + result.reason() : "");
         if (plan == null || !plan.validStructure()) {
             return fallback;
@@ -106,32 +160,50 @@ final class InteractionAnswer {
             case DUPLICATION -> duplication() + "\n\n" + verdict;
             case CAUSE -> fallback + "\n이 판정만으로 특정 성분을 원인으로 단정할 수 없어요.\n" + ingredients();
             case INTERVAL -> verdict + "\n이 자료로는 안전한 복용 간격을 정할 수 없어요. 복용 시간을 바꾸기 전에 처방한 의료진이나 약사와 확인해 주세요.";
-            case SIMPLE -> switch (result.result()) {
-                case RULE_MATCHED -> pair + "은 함께 쓰면 안 되는 조합이에요. 식약처가 제시한 이유는 다음과 같아요.\n"
-                        + result.reason() + "\n복용 중인 약을 바꾸기 전에 처방한 의료진에게 확인해 주세요.";
-                case NO_RULE_FOUND -> pair + "을 함께 쓰지 말라는 규칙은 이번 조회에서 찾지 못했어요. "
-                        + "그래도 두 약을 함께 써도 된다는 확인을 받은 것은 아니에요.";
-                case UNDETERMINED -> verdict;
-            };
-            case EVIDENCE -> switch (result.result()) {
-                case RULE_MATCHED -> verdict + "\n함께 사용할 때 우려되는 문제는 다음과 같아요.\n"
-                        + result.reason() + "\n처방약을 임의로 중단하거나 변경하지 말고 처방한 의료진에게 확인해 주세요.";
-                case NO_RULE_FOUND -> verdict + "\n이번 조회로 두 약의 모든 상호작용을 확인할 수는 없어요.";
-                case UNDETERMINED -> verdict;
-            };
-            case OVERVIEW -> {
-                if (result.result() == Result.UNDETERMINED) yield verdict;
-                String detail = quotes;
-                if (detail.isEmpty() && result.result() == Result.NO_RULE_FOUND) detail = duplication();
-                if (result.result() == Result.RULE_MATCHED) {
-                    detail += (detail.isEmpty() ? "" : "\n") + "복용 중인 약을 임의로 바꾸지 말고 처방한 의료진에게 확인해 주세요.";
-                }
-                yield verdict + "\n\n" + detail;
-            }
+            case SIMPLE -> result.result() == Result.UNDETERMINED ? verdict
+                    : "두 약은 함께 쓰면 안 돼요.\n" + pair + "\n"
+                    + result.reason() + "\n복용 중인 약을 바꾸기 전에 처방한 의료진에게 확인해 주세요.";
+            case EVIDENCE -> result.result() == Result.UNDETERMINED ? verdict
+                    : verdict + "\n함께 사용할 때 우려되는 문제는 다음과 같아요.\n"
+                    + result.reason() + "\n처방약을 임의로 중단하거나 변경하지 말고 처방한 의료진에게 확인해 주세요.";
+            case OVERVIEW -> result.result() == Result.UNDETERMINED ? verdict
+                    : verdict + "\n" + (quotes.isEmpty() ? "" : quotes + "\n")
+                    + "복용 중인 약을 임의로 바꾸지 말고 처방한 의료진에게 확인해 주세요.";
             case PURPOSE, PRECAUTIONS, ADVERSE_EFFECTS -> verdict + "\n\n" + (quotes.isEmpty()
                     ? "질문에 직접 답할 수 있는 허가 문단을 확인하지 못했어요." : quotes);
             default -> fallback;
         };
+    }
+
+    private String noRuleAnswer(InteractionPlan plan, String verdict) {
+        String quotes = plan != null && plan.validStructure() ? verifiedQuotes(plan) : null;
+        var topic = quotes == null ? InteractionTopic.OVERVIEW : plan.topic();
+        String comparison = duplication();
+        if (review.sharedIngredients().isEmpty() && review.drugs().size() == 2) {
+            comparison = review.drugs().stream().map(drug -> drug.name() + " · "
+                    + (drug.ingredients().isEmpty() ? "주성분 자료 미확인"
+                    : String.join(", ", drug.ingredients().stream().limit(3).toList())
+                    + (drug.ingredients().size() > 3 ? " 외 " + (drug.ingredients().size() - 3) + "종" : "")))
+                    .collect(Collectors.joining("\n")) + "\n\n" + comparison;
+        }
+        boolean hasNotice = review.drugs().stream().anyMatch(drug -> !drug.notices().isEmpty());
+        if (hasNotice) comparison += "\n한쪽 약의 허가사항에 다른 약이나 성분이 나와요. 약사와 함께 해당 조건을 확인해 주세요.";
+        String next = "같이 복용해도 된다고 말씀드리기는 어려워요. 복용 전에 약사에게 두 약을 보여 주세요.";
+        if (review.sharedIngredients().isEmpty() && !hasNotice) comparison = next + "\n\n" + comparison;
+        String detail = switch (topic) {
+            case SIMPLE -> review.sharedIngredients().isEmpty() && !hasNotice ? next + "\n" + pair : comparison;
+            case INGREDIENTS -> ingredients();
+            case DUPLICATION -> duplication();
+            case SOURCE -> result.sources().isEmpty() ? "DUR 출처와 기준일을 확인할 수 없어요."
+                    : result.dataAsOf() + " 기준 " + result.sources().getFirst().name() + " " + result.sources().getFirst().url();
+            case INTERVAL -> "공식 자료만으로 안전한 복용 간격을 정할 수 없어요. 시간을 바꾸기 전에 약사에게 확인해 주세요.";
+            case PURPOSE, PRECAUTIONS, ADVERSE_EFFECTS -> quotes.isEmpty()
+                    ? "질문에 직접 답할 수 있는 허가 문단을 확인하지 못했어요." : quotes;
+            case CAUSE, EVIDENCE -> comparison + "\n이 결과만으로 두 약의 모든 상호작용을 확인할 수는 없어요.";
+            case OVERVIEW -> quotes == null || quotes.isEmpty() ? comparison : comparison + "\n" + quotes;
+            default -> comparison;
+        };
+        return detail + "\n\n" + verdict;
     }
 
     private String ingredients() {

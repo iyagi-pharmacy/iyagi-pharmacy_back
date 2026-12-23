@@ -189,6 +189,8 @@ class SymptomModel {
                 현재 조합의 병용 여부는 OVERVIEW, 금기 이유는 EVIDENCE, 쉽게 설명해 달라는 요청은 SIMPLE,
                 성분과 함량은 INGREDIENTS, 성분 중복은 DUPLICATION, 원인 성분은 CAUSE, 시간차는 INTERVAL,
                 부작용은 ADVERSE_EFFECTS, 허가상 주의사항은 PRECAUTIONS, 효능은 PURPOSE, 출처와 기준일은 SOURCE다.
+                "그래서 같이 먹어도 돼?", "결론만"은 병용 결론을 묻는 SIMPLE, "시간 띄우면?"은 INTERVAL,
+                "둘이 겹쳐?"는 DUPLICATION이다. 특정 항목을 쉽게 말해 달라면 해당 항목을 유지한다.
                 citations는 질문에 직접 답하는 독립적인 허가 문단을 중요도순 최대 3개까지 선택한다.
                 medicine은 medicines의 1부터 시작하는 순번, number는 해당 약의 발췌 번호,
                 quote는 해당 text 전체를 조건과 부정 표현까지 빠짐없이 그대로 복사한다.

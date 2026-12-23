@@ -68,7 +68,8 @@ class InteractionConsultation {
             question.put("interactionJobId", root);
             // 이전 판정 카드는 보존한다. 새 기준일의 판정에는 과거 설명을 인용하지 않는다.
             var current = interactions.check(selected);
-            if (current.dataAsOf() == null || result.dataAsOf() == null
+            if (current.result() == InteractionResult.Result.UNDETERMINED
+                    || current.dataAsOf() == null || result.dataAsOf() == null
                     || current.dataAsOf().isAfter(result.dataAsOf())) {
                 return new Context(selected, current, true, exchanges(history, root, selected, current.dataAsOf()));
             }
@@ -153,9 +154,9 @@ class InteractionConsultation {
         if (plan != null && plan.topic() == SymptomModel.InteractionTopic.URGENT) {
             return SymptomConsultation.Reply.text("즉시 가까운 응급실이나 지역 응급서비스에 도움을 요청하세요.");
         }
-        var card = ConsultationCard.interaction(context.productIds(), result);
+        var card = ConsultationCard.interaction(context.productIds(), result, answer.review());
         String text = answer.render(plan);
-        if (!context.followUp()) {
+        if (!context.followUp() && result.result() != InteractionResult.Result.NO_RULE_FOUND) {
             String duplication = answer.duplication();
             if (!text.contains(duplication)) text += "\n\n" + duplication;
         }

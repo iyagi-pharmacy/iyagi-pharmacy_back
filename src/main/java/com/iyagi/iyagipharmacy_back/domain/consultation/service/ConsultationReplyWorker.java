@@ -119,7 +119,7 @@ public class ConsultationReplyWorker {
                     .collect(java.util.stream.Collectors.joining(" · "));
             return new ConsultationCard(candidate.productId(), candidate.name(), description, source.name(), source.url(),
                     null, null, null, candidate.name(), candidate.type(), candidate.matchedClues(), candidate.sources(),
-                    null, null, null, null);
+                    null, null, null, null, null);
         }).toList();
         return new SymptomConsultation.Reply(List.of(result.message()), cards);
     }
