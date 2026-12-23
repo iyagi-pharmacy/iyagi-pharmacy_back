@@ -42,6 +42,29 @@ class RedactTests(unittest.TestCase):
         self.catalog = redact.Catalog(CATALOG)
         self.ocr = Mock()
 
+    def test_corrects_only_one_unambiguous_catalog_character(self):
+        catalog = redact.Catalog([["시험정", None, "ABO", "AIB"], ["다른정", None, "ALB", None]])
+        self.assertEqual(redact.corrected_mark("AB0", catalog), "ABO")
+        for mark in ["ABO", "A1B", "A80", "008", "가상고객", None]:
+            self.assertIsNone(redact.corrected_mark(mark, catalog))
+
+    def test_synthetic_label_matrix_with_mock_ocr(self):
+        # 10개 가상 품목명과 함량 10종. OCR 인식률이 아니라 판독 이후의 품목·함량 보존을 확인한다.
+        names = ["가상" + letter + "정" for letter in "가나다라마바사아자차"]
+        catalog = redact.Catalog([[name + str(mg) + "밀리그램", "예시제약", None, None]
+                                  for name in names for mg in range(10, 101, 10)])
+        for name in names:
+            for mg in range(10, 101, 10):
+                with self.subTest(name=name, mg=mg):
+                    label = f"{name} {mg}mg"
+                    image = io.BytesIO()
+                    redact.render_labels([label, "가상고객"]).save(image, "PNG")
+                    self.ocr.readtext.return_value = [([], label, .99), ([], "가상고객", .98)]
+                    sanitized = redact.sanitize(image.getvalue(), catalog, self.ocr)
+                    expected = io.BytesIO()
+                    redact.render_labels([f"{name}  {mg}mg"]).save(expected, "PNG")
+                    self.assertEqual(sanitized, expected.getvalue())
+
     def test_no_original_pixels_or_metadata_even_when_ocr_misses_personal_data(self):
         self.ocr.readtext.return_value = [([], "예시정 50mg", 0.93), ([], "가상고객", 0.99)]
         result = redact.sanitize(fixture(), self.catalog, self.ocr)

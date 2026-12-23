@@ -67,8 +67,11 @@ public class PhotoIdentification {
         if (cards.isEmpty()) {
             return new Result(Status.NO_MATCH, "공식 자료와 일치하는 후보를 찾지 못했어요. " + guidance(clues.imageType()) + " 불확실하면 약사에게 확인해 주세요.", List.of());
         }
-        return new Result(Status.CANDIDATES, "사진만으로 확정할 수 없어요. 아래 후보 중 일치하는 품목을 선택해 주세요. 불확실하면 약사에게 확인해 주세요.",
-                List.copyOf(cards.values()));
+        String note = "사진만으로 확정할 수 없어요. 아래 후보 중 일치하는 품목을 선택해 주세요.";
+        if (cards.size() > 1 && clues.items().stream().anyMatch(item -> missing(item.strength()))) {
+            note += " 함량이 보이지 않는 경우 제품명 옆의 숫자와 단위까지 함께 촬영해 주세요.";
+        }
+        return new Result(Status.CANDIDATES, note + " 불확실하면 약사에게 확인해 주세요.", List.copyOf(cards.values()));
     }
 
     private Result searchPills(List<PhotoClues.Item> items) {
@@ -89,17 +92,17 @@ public class PhotoIdentification {
                 continue;
             }
             if (!exact.isEmpty()) {
-                groups.add(new Group(i + 1, 3, exact));
-            } else {
+                groups.add(new Group(i + 1, Boolean.TRUE.equals(item.ocrVariant()) ? 2 : 3, exact));
+            } else if (!Boolean.TRUE.equals(item.ocrVariant())) {
                 var similar = evidence.similar(item);
                 if (!similar.isEmpty()) groups.add(new Group(i + 1, marked ? 2 : 1, similar));
             }
         }
         if (!searchable) return unreadable();
         if (groups.isEmpty()) {
-            if (ambiguous) return tooMany(PhotoClues.Kind.PILL);
+            if (ambiguous) return new Result(Status.TOO_MANY, "구분하기 어려워요. " + pillGuidance(items), List.of());
             return new Result(Status.NO_MATCH, "공식 자료와 일치하는 후보를 찾지 못했어요. "
-                    + guidance(PhotoClues.Kind.PILL), List.of());
+                    + pillGuidance(items), List.of());
         }
         groups.sort(java.util.Comparator.comparingInt(Group::priority).reversed());
         var cards = new LinkedHashMap<Long, Candidate>();
@@ -112,7 +115,11 @@ public class PhotoIdentification {
                     var matches = new ArrayList<Clue>();
                     if (items.size() > 1) matches.add(new Clue("PILL", "낱알 " + group.position()));
                     if (priority < 3) matches.add(new Clue("SIMILAR", priority == 2 ? "유사 후보" : "외형 유사 후보"));
-                    matches.addAll(card.matchedClues());
+                    boolean corrected = Boolean.TRUE.equals(items.get(group.position() - 1).ocrVariant());
+                    for (var clue : card.matchedClues()) {
+                        matches.add(corrected && "IMPRINT".equals(clue.field())
+                                ? new Clue("OCR_VARIANT", "공식 각인 " + clue.value() + "과 대조 필요") : clue);
+                    }
                     cards.putIfAbsent(card.productId(), new Candidate(card.productId(), card.name(), card.type(),
                             List.copyOf(matches), card.sources()));
                 }
@@ -121,9 +128,28 @@ public class PhotoIdentification {
         String note = groups.stream().anyMatch(group -> group.priority() < 3)
                 ? "유사 후보는 외형이나 일부 각인이 비슷한 품목의 예시로, 최대 5개만 표시해요. 동일한 약이라는 뜻은 아니에요."
                 : "사진만으로 확정할 수 없어요. 양면 각인과 포장 정보를 대조해 주세요.";
+        if (items.size() == 1 && (cards.size() > 1 || groups.getFirst().priority() < 3)) {
+            note += " " + pillGuidance(items);
+        }
         if (items.size() > 1) note += " 같은 단서는 묶어서 표시하며 일부 낱알은 결과가 없을 수 있어요.";
         return new Result(Status.CANDIDATES, note + " 사진 결과만으로 복용하지 말고 약사에게 확인해 주세요.",
                 List.copyOf(cards.values()));
+    }
+
+    private static boolean missing(String value) {
+        return value == null || value.isBlank();
+    }
+
+    private static String pillGuidance(List<PhotoClues.Item> items) {
+        if (items.size() > 1) return "여러 알을 분리해 한 알씩 양면을 촬영해 주세요.";
+        var item = items.getFirst();
+        if (Boolean.TRUE.equals(item.ocrVariant()) || missing(item.imprintFront()) && missing(item.imprintBack())) {
+            return "각인이 흐리거나 비슷한 문자가 있어요. 초점을 맞춰 각인을 확대 촬영해 주세요.";
+        }
+        if (missing(item.imprintFront()) || missing(item.imprintBack())) {
+            return "한 면만 확인됐어요. 반대쪽 각인과 분할선도 보이도록 양면을 촬영해 주세요.";
+        }
+        return "각인과 포장에 적힌 전체 품목명, 함량을 확인해 주세요.";
     }
 
     private Result unreadable() {
