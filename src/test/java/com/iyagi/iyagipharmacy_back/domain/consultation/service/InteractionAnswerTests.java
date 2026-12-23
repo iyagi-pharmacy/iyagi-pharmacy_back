@@ -29,6 +29,19 @@ class InteractionAnswerTests {
     private final InteractionAnswer answer = new InteractionAnswer(List.of(first, second), result);
 
     @Test
+    void prioritizesQuestionKeywordsAndRejectsAnAnswerForTheWrongPosition() {
+        var excerpts = new java.util.ArrayList<Excerpt>();
+        for (int i = 1; i <= 12; i++) excerpts.add(new Excerpt(i, Field.effects, "기타 효능 " + i));
+        excerpts.add(new Excerpt(13, Field.effects, "질문대상 효능"));
+        var product = new Product(33, "품목다", "제조사", "공식 URL", List.of(shared), excerpts);
+        var subject = new InteractionAnswer(List.of(product, second), result, "첫 번째 약의 질문대상은?");
+        var plan = new InteractionPlan(InteractionTopic.PURPOSE, List.of(new Citation(1, 13, "질문대상 효능")));
+        assertThat(subject.render(plan)).contains("질문대상 효능");
+        assertThat(subject.render(new InteractionPlan(InteractionTopic.PURPOSE,
+                List.of(new Citation(2, 1, "효능 원문"))))).isEqualTo(subject.render(null));
+    }
+
+    @Test
     void separatesLabelEvidenceFromDurAndRejectsFabricatedOrMisattributedText() {
         String text = answer.render(new InteractionPlan(InteractionTopic.OVERVIEW,
                 List.of(new Citation(1, 1, "성분가 관련 주의 원문"))));

@@ -163,6 +163,63 @@ class InteractionConversationTests {
     }
 
     @Test
+    void preservesFirstProductAndRefreshesOnlyNewerDurEvidence() throws Exception {
+        String body = """
+                {"mode":"INTERACTION","text":"첫 번째 약의 성분은?","clientMessageId":"order",
+                 "productIds":[11,22],"firstProductId":22}
+                """;
+        mvc.perform(post(room + "/messages").cookie(owner).with(csrf()).contentType("application/json")
+                .content(body.replace(":22}", ":33}"))).andExpect(status().isBadRequest());
+        when(model.interactionPlan(anyString(), any())).thenReturn(
+                new SymptomModel.InteractionPlan(SymptomModel.InteractionTopic.INGREDIENTS, List.of()));
+        mvc.perform(post(room + "/messages").cookie(owner).with(csrf()).contentType("application/json")
+                .content(body)).andExpect(status().isAccepted());
+        answer(1, "성분다");
+        mvc.perform(get(room).cookie(owner)).andExpect(jsonPath("$.results[0].productIds[0]").value(22))
+                .andExpect(jsonPath("$.messages[1].text").value(containsString("같은 공식 성분 코드는 없어요")));
+        try {
+            db.update("UPDATE dur_sync SET data_as_of='2026-12-23'");
+            db.update("UPDATE dur_interactions SET reason='새 기준일 근거'");
+            send(owner, "newer", null).andExpect(status().isAccepted());
+            answer(3, "성분다");
+            mvc.perform(get(room).cookie(owner)).andExpect(jsonPath("$.results[0].reason").value("최초 근거"))
+                    .andExpect(jsonPath("$.results[1].reason").value("새 기준일 근거"))
+                    .andExpect(jsonPath("$.results[1].productIds[0]").value(22));
+            verify(model).interactionPlan(anyString(), argThat(input -> input.followUp() && input.history().isEmpty()
+                    && input.medicines().getFirst().name().equals("약2")));
+        } finally {
+            db.update("UPDATE dur_sync SET data_as_of='2026-12-22'");
+            db.update("UPDATE dur_interactions SET reason='최초 근거'");
+        }
+    }
+
+    @Test
+    @org.springframework.transaction.annotation.Transactional
+    void evaluatesOneHundredSyntheticPairsAndFiftyOrderedFollowUps() {
+        for (long id = 101; id <= 120; id++) {
+            db.update("INSERT INTO drug_products(id,item_code,name) VALUES (?,?,?)", id, "T" + id, "평가품목" + id);
+            if (id != 120) db.update("INSERT INTO dur_products VALUES (?,1)", id);
+        }
+        for (long a = 101; a <= 110; a++) {
+            for (long b = 111; b <= 120; b++) {
+                boolean matched = (a + b) % 3 == 0 && b != 120;
+                if (matched) db.update("INSERT INTO dur_interactions VALUES (?,?,'A','1','2','평가 근거')", a, b);
+                var initial = new HashMap<String, Object>(Map.of("mode", "INTERACTION", "jobId", 1,
+                        "role", "USER", "text", "병용 확인"));
+                var context = consultation.resolve(List.of(b, a), List.of(), initial);
+                String expected = b == 120 ? "UNDETERMINED" : matched ? "RULE_MATCHED" : "NO_RULE_FOUND";
+                assertThat(context.result().result().name()).as("%d + %d", a, b).isEqualTo(expected);
+                if (a % 2 == 0) {
+                    var next = consultation.resolve(null, List.of(initial), new HashMap<>());
+                    assertThat(next.productIds()).containsExactly(b, a);
+                    assertThat(next.result()).isEqualTo(context.result());
+                    assertThat(next.followUp()).isTrue();
+                }
+            }
+        }
+    }
+
+    @Test
     void bindsFollowUpsToOriginalEvidenceAndChecksNewSelections() throws Exception {
         when(model.interactionPlan(anyString(), any())).thenReturn(
                 new SymptomModel.InteractionPlan(SymptomModel.InteractionTopic.EVIDENCE, List.of()));

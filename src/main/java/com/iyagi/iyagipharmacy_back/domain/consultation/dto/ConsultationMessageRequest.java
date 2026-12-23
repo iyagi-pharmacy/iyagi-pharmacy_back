@@ -11,6 +11,7 @@ public record ConsultationMessageRequest(
         @NotBlank String clientMessageId,
         @Positive Long fileId,
         @Positive Long selectedProductId,
+        @Positive Long firstProductId,
         List<?> productIds
 ) {
     public static final String PRODUCT_OVERVIEW = "이 약의 기본 정보를 알려주세요.";

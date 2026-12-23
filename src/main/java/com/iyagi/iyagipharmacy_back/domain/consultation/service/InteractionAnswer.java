@@ -27,13 +27,25 @@ final class InteractionAnswer {
     private final List<Medicine> medicines;
     private final InteractionResult result;
     private final String pair;
+    private final int requestedMedicine;
 
     InteractionAnswer(List<Product> products, InteractionResult result) {
+        this(products, result, "");
+    }
+
+    InteractionAnswer(List<Product> products, InteractionResult result, String question) {
+        String compactQuestion = compact(question);
+        boolean first = compactQuestion.matches(".*(첫번째|첫째약|첫약|1번약|앞의약).*");
+        boolean second = compactQuestion.matches(".*(두번째|둘째약|2번약|뒤의약).*");
+        requestedMedicine = first == second ? 0 : first ? 1 : 2;
         this.products = products;
         this.result = result;
         this.pair = products.size() == 2
                 ? "‘" + products.getFirst().name() + "’ 및 ‘" + products.getLast().name() + "’"
                 : "선택한 두 의약품";
+        var keywords = Pattern.compile("[가-힣a-zA-Z0-9]{2,}").matcher(question).results()
+                .map(m -> m.group().replaceFirst("(은|는|이|가|을|를|에|도|과|와)$", ""))
+                .filter(word -> word.length() >= 2).distinct().limit(12).toList();
         var inputs = new ArrayList<Medicine>();
         for (int i = 0; i < products.size(); i++) {
             var product = products.get(i);
@@ -42,8 +54,11 @@ final class InteractionAnswer {
             // 긴 허가문서가 다른 품목의 근거를 밀어내지 않게 항목별로 제한한다.
             for (var field : List.of(Field.interactions, Field.precautions, Field.adverseEffects, Field.effects)) {
                 product.excerpts().stream().filter(e -> e.field() == field)
-                        .sorted(java.util.Comparator.comparing(e -> !mentions(e.text(), other)))
-                        .limit(6).forEach(passages::add);
+                        .filter(e -> !DOSING.matcher(e.text()).find())
+                        .sorted(java.util.Comparator.comparingInt((Excerpt e) ->
+                                (mentions(e.text(), other) ? 20 : 0)
+                                + (int) keywords.stream().filter(e.text()::contains).count()).reversed())
+                        .limit(8).forEach(passages::add);
             }
             inputs.add(new Medicine(product.name(), product.manufacturer(), product.sourceUrl(),
                     product.ingredients().stream().map(InteractionAnswer::ingredient).toList(), passages));
@@ -56,7 +71,13 @@ final class InteractionAnswer {
     }
 
     private static boolean mentions(String text, Product other) {
-        return text.contains(other.name()) || other.ingredients().stream().anyMatch(i -> text.contains(i.name()));
+        String normalized = compact(text);
+        return normalized.contains(compact(other.name())) || other.ingredients().stream()
+                .anyMatch(i -> !i.name().isBlank() && normalized.contains(compact(i.name())));
+    }
+
+    private static String compact(String value) {
+        return value.replaceAll("\\s+", "").toLowerCase(java.util.Locale.ROOT);
     }
 
     private static String ingredient(Ingredient item) {
@@ -115,26 +136,38 @@ final class InteractionAnswer {
 
     private String ingredients() {
         if (medicines.isEmpty()) return "두 제품의 주성분 자료를 확인할 수 없어요.";
-        return medicines.stream().map(m -> m.name() + "의 주성분\n"
+        var selected = requestedMedicine == 0 ? medicines : List.of(medicines.get(requestedMedicine - 1));
+        return selected.stream().map(m -> m.name() + "의 주성분\n"
                 + (m.ingredients().isEmpty() ? "확인 가능한 성분 정보가 없어요." : String.join(", ", m.ingredients())))
                 .collect(Collectors.joining("\n"));
     }
 
-    private String duplication() {
+    String duplication() {
         if (products.size() != 2 || products.stream().anyMatch(p -> p.ingredients().isEmpty())) {
             return "두 약의 주성분 자료가 모두 있어야 중복 여부를 비교할 수 있어요.";
         }
-        var codes = products.getLast().ingredients().stream().map(Ingredient::code).collect(Collectors.toSet());
-        String shared = products.getFirst().ingredients().stream().filter(i -> codes.contains(i.code()))
-                .map(Ingredient::name).distinct().collect(Collectors.joining(", "));
+        var first = products.getFirst();
+        var second = products.getLast();
+        var shared = new LinkedHashSet<String>();
+        for (var item : first.ingredients()) {
+            if (item.code() == null || item.code().isBlank()) continue;
+            for (var other : second.ingredients()) {
+                if (!item.code().equals(other.code())) continue;
+                shared.add(first.name() + " · " + ingredient(item) + "\n"
+                        + second.name() + " · " + ingredient(other));
+            }
+        }
         return shared.isEmpty() ? "확인된 주성분 중 같은 공식 성분 코드는 없어요. 유사한 작용까지 비교한 결과는 아니에요."
-                : "두 약에 공통으로 들어 있는 주성분은 " + shared + "입니다.";
+                : "두 약의 공통 주성분을 확인했어요.\n" + String.join("\n", shared)
+                + "\n성분이 중복되므로 함께 복용하기 전에 약사에게 확인해 주세요.";
     }
 
     private String verifiedQuotes(InteractionPlan plan) {
         var lines = new LinkedHashSet<String>();
         for (var pick : plan.citations()) {
             if (pick.medicine() > medicines.size()) return null;
+            if (requestedMedicine != 0 && plan.topic() != InteractionTopic.OVERVIEW
+                    && requestedMedicine != pick.medicine()) return null;
             var medicine = medicines.get(pick.medicine() - 1);
             // 문단 번호는 품목마다 다시 시작한다. 부분 인용이나 부정 표현 삭제를 허용하지 않는다.
             var excerpt = medicine.excerpts().stream()

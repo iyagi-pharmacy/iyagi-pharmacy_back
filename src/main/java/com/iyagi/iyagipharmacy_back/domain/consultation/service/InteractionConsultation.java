@@ -3,6 +3,8 @@ package com.iyagi.iyagipharmacy_back.domain.consultation.service;
 import com.iyagi.iyagipharmacy_back.domain.consultation.dto.ConsultationCard;
 import com.iyagi.iyagipharmacy_back.domain.drug.dto.InteractionResult;
 import com.iyagi.iyagipharmacy_back.domain.drug.service.InteractionService;
+import com.iyagi.iyagipharmacy_back.global.exception.BusinessException;
+import com.iyagi.iyagipharmacy_back.global.exception.ErrorCode;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -33,8 +35,16 @@ class InteractionConsultation {
         this.evidence = evidence;
     }
 
+    static List<Long> selection(List<?> ids, Long first) {
+        if (ids == null && first == null) return null;
+        var ordered = InteractionService.orderedIds(ids);
+        if (first == null || first.equals(ordered.getFirst())) return ordered;
+        if (!first.equals(ordered.getLast())) throw new BusinessException(ErrorCode.INVALID_INPUT);
+        return List.of(first, ordered.getFirst());
+    }
+
     static List<Long> idsOf(Map<String, Object> entry) {
-        return entry.get("productIds") instanceof List<?> ids ? InteractionService.orderedIds(ids) : null;
+        return entry.get("productIds") instanceof List<?> ids ? selection(ids, number(entry.get("firstProductId"))) : null;
     }
 
     // 상담 행을 잠근 상태에서 선택 순서를 고정한다. 후속 질문에는 원래 판정의 작업 ID만 저장한다.
@@ -42,6 +52,7 @@ class InteractionConsultation {
         if (ids != null) {
             var result = interactions.check(ids);
             question.put("productIds", ids);
+            question.put("firstProductId", ids.getFirst());
             question.put("interactionResult", result);
             return new Context(ids, result, false, List.of());
         }
@@ -55,13 +66,22 @@ class InteractionConsultation {
             var result = storedResult(entry, history, root, selected);
             if (result == null) break;
             question.put("interactionJobId", root);
-            return new Context(selected, result, true, exchanges(history, root, selected));
+            // 이전 판정 카드는 보존한다. 새 기준일의 판정에는 과거 설명을 인용하지 않는다.
+            var current = interactions.check(selected);
+            if (current.dataAsOf() == null || result.dataAsOf() == null
+                    || current.dataAsOf().isAfter(result.dataAsOf())) {
+                return new Context(selected, current, true, exchanges(history, root, selected, current.dataAsOf()));
+            }
+            if (current.dataAsOf().isBefore(result.dataAsOf())) {
+                return new Context(selected, InteractionResult.undetermined(), true, List.of());
+            }
+            return new Context(selected, result, true, exchanges(history, root, selected, result.dataAsOf()));
         }
         return new Context(List.of(), null, true, List.of());
     }
 
     // 같은 두 품목을 재선택해도 새 판정이다. 답변 도착 순서 대신 최초 선택 작업과 질문 순서로 묶는다.
-    private List<Exchange> exchanges(List<Map<String, Object>> history, Long root, List<Long> selected) {
+    private List<Exchange> exchanges(List<Map<String, Object>> history, Long root, List<Long> selected, java.time.LocalDate date) {
         var answers = new HashMap<Long, String>();
         var recent = new ArrayList<Exchange>();
         for (var entry : history.reversed()) {
@@ -70,7 +90,9 @@ class InteractionConsultation {
             if (job == null) continue;
             if ("ASSISTANT".equals(entry.get("role"))) {
                 // 다른 조합의 늦은 답변과 재선택·응급 안내는 공식 판정의 맥락에 포함하지 않는다.
-                if (cardFor(entry, selected) != null && entry.get("text") instanceof String text) {
+                var card = cardFor(entry, selected);
+                if (card != null && card.get("dataAsOf") != null && !String.valueOf(date).equals(card.get("dataAsOf").toString())) continue;
+                if (card != null && entry.get("text") instanceof String text) {
                     answers.put(job, text);
                 }
                 continue;
@@ -123,7 +145,7 @@ class InteractionConsultation {
         if (result == null) return reselect;
         // 접수 트랜잭션이 끝난 뒤 선택한 두 품목만 읽는다. DUR 판정은 저장한 시점의 값을 유지한다.
         var products = evidence.load(context.productIds());
-        var answer = new InteractionAnswer(products, result);
+        var answer = new InteractionAnswer(products, result, question);
         var plan = planner.plan(question, answer.input(context.followUp(), context.history()));
         // 특수 응답으로 전환하기 전에도 형식을 검증해 잘못된 모델 출력이 카드를 누락시키지 않게 한다.
         if (plan != null && !plan.validStructure()) plan = null;
@@ -132,6 +154,11 @@ class InteractionConsultation {
             return SymptomConsultation.Reply.text("즉시 가까운 응급실이나 지역 응급서비스에 도움을 요청하세요.");
         }
         var card = ConsultationCard.interaction(context.productIds(), result);
-        return new SymptomConsultation.Reply(List.of(answer.render(plan)), List.of(card));
+        String text = answer.render(plan);
+        if (!context.followUp()) {
+            String duplication = answer.duplication();
+            if (!text.contains(duplication)) text += "\n\n" + duplication;
+        }
+        return new SymptomConsultation.Reply(List.of(text), List.of(card));
     }
 }
