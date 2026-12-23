@@ -1,0 +1,30 @@
+name: Main PR source
+
+on:
+  pull_request:
+    branches:
+      - main
+    types:
+      - opened
+      - reopened
+      - synchronize
+      - edited
+      - ready_for_review
+
+permissions: {}
+
+jobs:
+  main-pr-source:
+    name: main-pr-source
+    runs-on: ubuntu-latest
+    steps:
+      - name: Validate the source branch and repository
+        env:
+          SOURCE_BRANCH: ${{ github.event.pull_request.head.ref }}
+          SOURCE_REPOSITORY_ID: ${{ github.event.pull_request.head.repo.id }}
+          TARGET_REPOSITORY_ID: ${{ github.event.pull_request.base.repo.id }}
+        run: |
+          if [[ "$SOURCE_BRANCH" != "develop" || -z "$SOURCE_REPOSITORY_ID" || "$SOURCE_REPOSITORY_ID" != "$TARGET_REPOSITORY_ID" ]]; then
+            echo "::error::PRs into main must come from develop in the same repository."
+            exit 1
+          fi
