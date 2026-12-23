@@ -16,6 +16,9 @@ final class DrugSummary {
     private static final Pattern SECTION = Pattern.compile("^(?:제\\s*)?\\d+\\.\\s*([^\\d].*)$");
     private static final Pattern TITLE = Pattern.compile(
             "효능효과|용법용량|사용상의주의사항|사용상주의사항|주의사항|이상반응|부작용|상호작용");
+    private static final int OVERVIEW_LIMIT = 480;
+    private static final Pattern SPECIAL_CASE = Pattern.compile(
+            "증량|과량|투여량을 늘|예외|초과 투여");
     private final Map<Field, List<String>> sections = new LinkedHashMap<>();
     private SymptomEvidenceRepository.Document source;
 
@@ -28,6 +31,10 @@ final class DrugSummary {
     }
 
     void add(Field field, SymptomEvidenceRepository.Document doc, boolean embedded) {
+        add(field, doc, embedded, false);
+    }
+
+    void add(Field field, SymptomEvidenceRepository.Document doc, boolean embedded, boolean overview) {
         source = doc;
         var lines = new ArrayList<String>();
         String heading = "";
@@ -36,7 +43,8 @@ final class DrugSummary {
             String line = row.strip();
             if (line.isBlank()) continue;
             var section = SECTION.matcher(line);
-            if (section.matches() && line.length() < 90 && !line.endsWith(".")) {
+            if (section.matches() && line.length() < 90 && !line.endsWith(".")
+                    && !(overview && (field == Field.effects || field == Field.directions))) {
                 heading = section.group(1).strip();
                 boolean adverse = heading.matches(".*(이상반응|부작용|이상사례).*");
                 include = switch (field) {
@@ -50,10 +58,36 @@ final class DrugSummary {
             if (!include || TITLE.matcher(line.replaceAll("[ ·ㆍ:]", "")).matches()) continue;
             // 목록 항목이 '투여하지 말 것' 등 상위 조건과 분리되지 않게 한다.
             if (line.matches("^\\d+\\)\\s*.*")) line = line.substring(line.indexOf(')') + 1).strip();
-            String passage = heading.isEmpty() ? line : heading + " — " + line;
-            if (!line.isBlank() && passage.length() <= 320 && !line.contains("[표") && !line.startsWith("* NOS")) lines.add(passage);
+            if (line.isBlank() || line.contains("[표") || line.startsWith("* NOS")) continue;
+            String prefix = heading.isEmpty() ? "" : heading + " — ";
+            if (overview) {
+                addOverview(lines, field, prefix, line);
+            } else if (prefix.length() + line.length() <= 320) {
+                lines.add(prefix + line);
+            }
         }
         sections.put(field, lines);
+    }
+
+    // 용량과 예외 조건을 임의로 잘라내지 않는다. 긴 설명은 독립된 문장 단위로만 발췌한다.
+    private static void addOverview(List<String> lines, Field field, String prefix, String line) {
+        String passage = prefix + line;
+        if (field == Field.directions && SPECIAL_CASE.matcher(passage).find()) return;
+        if (passage.matches(".*(임상\\s*시험|통계|동물실험).*")) return;
+        if (passage.length() <= 180 || field == Field.directions) {
+            if (passage.length() <= OVERVIEW_LIMIT) lines.add(passage);
+            return;
+        }
+        StringBuilder group = new StringBuilder();
+        for (String sentence : line.split("(?<=[다요][.!?])\\s+")) {
+            if (!group.isEmpty() && !sentence.matches("^(다만|단[, ]|그러나|이때|이 경우|또한|단독으로는|단서).*")) {
+                if (prefix.length() + group.length() <= OVERVIEW_LIMIT) lines.add(prefix + group);
+                group.setLength(0);
+            }
+            if (!group.isEmpty()) group.append(' ');
+            group.append(sentence);
+        }
+        if (!group.isEmpty() && prefix.length() + group.length() <= OVERVIEW_LIMIT) lines.add(prefix + group);
     }
 
     List<SymptomModel.Excerpt> excerpts() {
@@ -88,7 +122,7 @@ final class DrugSummary {
                 case interactions -> "상호작용";
             };
             text.append("\n\n").append(label).append("\n");
-            int budget = overview ? 105 : 380;
+            int budget = overview ? OVERVIEW_LIMIT : 380;
             var selected = new ArrayList<String>();
             for (Integer number : picks) {
                 if (number < 1 || number > choices.size()) continue;
@@ -97,12 +131,21 @@ final class DrugSummary {
                 selected.add(item.text());
                 budget -= item.text().length();
                 if (selected.size() == (overview ? 2 : 4)) break;
+                if (overview && OVERVIEW_LIMIT - budget >= 140) break;
             }
-            if (selected.isEmpty() && fallback) {
+            if (selected.isEmpty() && (overview || fallback)) {
                 var lines = sections.getOrDefault(field, List.of());
                 if (!lines.isEmpty() && lines.getFirst().length() <= budget) selected.add(lines.getFirst());
             }
-            text.append(selected.isEmpty() ? "공식 원문을 확인해 주세요." : String.join("\n", selected));
+            if (!selected.isEmpty()) {
+                text.append(String.join("\n", selected));
+            } else if (!sections.containsKey(field)) {
+                text.append("해당 항목의 공식 자료가 제공되지 않았어요.");
+            } else if (field == Field.directions) {
+                text.append("복용량과 횟수를 함께 확인할 수 없어요. 복용 전 약사에게 확인해 주세요.");
+            } else {
+                text.append("조건을 포함해 안내할 수 있는 문장을 찾지 못했어요.");
+            }
         }
         return text.append("\n\n공식 자료의 일부를 발췌했어요. 전체 조건은 원문을 확인해 주세요.")
                 .append("\n출처: ").append(source.sourceName()).append(" ").append(source.sourceUrl()).toString();

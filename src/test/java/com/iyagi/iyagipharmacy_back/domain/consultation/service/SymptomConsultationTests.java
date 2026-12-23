@@ -130,6 +130,35 @@ class SymptomConsultationTests {
     }
 
     @Test
+    void overviewFillsMissingFieldsFromLongOfficialTextWithoutDroppingExceptions() {
+        var selected = new PhotoSelection.Selected(22L, "시험품목", 7L);
+        var effects = "이 약은 시험 증상의 완화에 사용합니다. 다만, 대상에서 제외되는 경우가 있습니다. ";
+        var directions = "공식 용법에서 명시한 대상과 조건을 함께 안내합니다. " + "대상별 조건을 확인합니다. ".repeat(7)
+                + "단, 해당 조건에서는 복용하지 않습니다.";
+        when(evidence.findSelectedDocument(22, "effects")).thenReturn(java.util.Optional.of(
+                new SymptomEvidenceRepository.Document("시험품목", effects + "추가 설명입니다. ".repeat(40), "식약처", "url")));
+        when(evidence.findSelectedDocument(22, "directions")).thenReturn(java.util.Optional.of(
+                new SymptomEvidenceRepository.Document("시험품목", directions, "식약처", "url")));
+        when(model.summarize(anyString(), anyList())).thenReturn(new SymptomModel.Summary(List.of(1, 999)));
+        var reply = symptoms.answerSelected("이 약의 기본 정보를 알려주세요.", selected);
+        assertThat(reply.chunks().getFirst()).contains("시험품목", effects.strip(), directions, "출처: 식약처 url",
+                "해당 항목의 공식 자료가 제공되지 않았어요.").doesNotContain("공식 원문을 확인해 주세요.", "추가 설명입니다.");
+    }
+
+    @Test
+    void overviewUsesOfficialSentencesOnModelFailureAndSkipsExceptionalDoses() {
+        var summary = new DrugSummary();
+        summary.add(SymptomModel.Field.directions, new SymptomEvidenceRepository.Document("품목",
+                "과량 투여 시의 설명입니다.\n대상별 복용 방법입니다.", "식약처", "url"), false, true);
+        summary.add(SymptomModel.Field.precautions, new SymptomEvidenceRepository.Document("품목",
+                "1. 다음 환자에게는 투여하지 말 것\n1) 시험 조건에 해당하는 사람", "식약처", "url"), false, true);
+        when(model.summarize(anyString(), anyList())).thenThrow(new IllegalStateException("LLM"));
+        assertThat(summary.render("품목", "기본 정보", model, true))
+                .contains("대상별 복용 방법입니다.", "다음 환자에게는 투여하지 말 것 — 시험 조건에 해당하는 사람")
+                .doesNotContain("과량 투여", "공식 원문을 확인해 주세요.", "LLM");
+    }
+
+    @Test
     void fallsBackToShortCleanEvidenceOnSummaryFailure() {
         var summary = new DrugSummary();
         summary.add(SymptomModel.Field.directions, new SymptomEvidenceRepository.Document("품목",

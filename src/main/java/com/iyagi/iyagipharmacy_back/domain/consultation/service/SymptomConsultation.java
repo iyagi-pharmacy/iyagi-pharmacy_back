@@ -57,11 +57,11 @@ public class SymptomConsultation {
         for (var field : fields) {
             var document = repository.findSelectedDocument(selected.productId(), field.name());
             if (document.isPresent()) {
-                summary.add(field, document.get(), false);
+                summary.add(field, document.get(), false, requested == null);
             } else if (field == SymptomModel.Field.adverseEffects || field == SymptomModel.Field.interactions) {
                 // 허가 자료에는 별도 항목 없이 사용상의 주의사항 안에만 해당 절이 있는 품목도 있다.
                 repository.findSelectedDocument(selected.productId(), "precautions")
-                        .ifPresent(doc -> summary.add(field, doc, true));
+                        .ifPresent(doc -> summary.add(field, doc, true, requested == null));
             }
         }
         return Reply.text(summary.render(selected.name(), question, model, requested == null));
