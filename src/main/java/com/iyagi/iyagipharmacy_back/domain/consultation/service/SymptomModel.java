@@ -14,7 +14,11 @@ class SymptomModel {
     enum Field {
         effects, directions, precautions, adverseEffects, interactions
     }
-    record Reference(Long messageId, Integer position, Field field) {}
+    record Reference(Long messageId, Integer position, Field field, Integer compareWith) {
+        Reference(Long messageId, Integer position, Field field) {
+            this(messageId, position, field, null);
+        }
+    }
     // terms의 첫 항목이 주 증상이다. 나머지는 현재 함께 호소하는 증상만 담는다.
     record Plan(Route route, List<String> terms, Reference reference, List<String> alternateTerms,
                 List<String> excludedTerms, String duration, String severity,
@@ -121,6 +125,11 @@ class SymptomModel {
                 이력에 사용자가 선택한 품목이 하나 있으면 이 약이라는 표현은 그 품목을 의미한다.
                 선택한 품목이 있으면 주어가 생략된 "부작용은?"도 그 품목의 adverseEffects,
                 "언제 먹어?"는 directions, "이 약 주의사항"은 precautions에 대한 FOLLOW_UP이다.
+                "이거 졸려?"는 adverseEffects, "술 한잔 해도 돼?"는 interactions, "운전은?"은 precautions다.
+                "그래서 뭐 먹으라고?"는 앞서 말한 현재 증상과 안전 단서를 유지한 SEARCH다. 증상이 없으면 CLARIFY다.
+                "둘 중 뭐가 나아?"는 같은 목록에서 두 대상이 명확할 때만 FOLLOW_UP으로 첫 대상의 position,
+                두 번째 대상의 순번 compareWith, field는 effects로 한다. 나머지 질문은 compareWith를 null로 둔다.
+                "결론만", "쉽게 말해줘"는 직전 사용자 질문의 대상과 항목을 유지한다.
                 순번만 말하면 가장 최근 후보 목록을 기준으로 한다. 대상을 특정할 수 없거나 항목이
                 불명확하면 FOLLOW_UP에서 reference를 null로 둔다. 없는 후보를 추측하지 마라.
                 FOLLOW_UP 외에는 reference가 null이다. 현재 질문의 긴급성 판단이 항상 먼저다.
@@ -199,7 +208,8 @@ class SymptomModel {
                 기본 정보는 효능, 일반적인 복용 방법, 흔한 부작용, 주요 금기 순으로
                 각 항목마다 독립적인 핵심 문장 1~2개를 골라 발췌 요약한다. 짧고 이해하기 쉬운 문장을
                 우선하되 필요한 조건까지 포함한 긴 문장도 선택할 수 있다. 같은 설명은 반복하지 마라.
-                후속 질문은 질문에 직접 답하는 문단만 최대 4개 고른다.
+                후속 질문은 질문에 직접 답하는 문단만 최대 4개 고른다. "졸려?"는 졸음, "술 한잔"은 음주처럼
+                일상 표현을 해석하되 근거가 없으면 빈 배열로 답한다. 결론만 요청하면 조건을 포함한 문단 하나를 고른다.
                 조건, 대상, 금기, 부정 표현이 빠지거나 단독으로 오해할 수 있는 문단은 제외한다.
                 증량, 예외 용량, 임상시험 통계, 과량 투여 처치는 기본 복용 방법으로 고르지 마라.
                 해당 근거가 없으면 번호를 넣지 마라.
