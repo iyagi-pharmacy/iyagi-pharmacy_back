@@ -12,6 +12,7 @@ import static org.springframework.security.test.web.servlet.request.SecurityMock
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
@@ -49,6 +50,8 @@ import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.context.jdbc.Sql;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
@@ -64,6 +67,7 @@ import org.springframework.test.web.servlet.request.RequestPostProcessor;
         "spring.ai.openai.base-url=http://127.0.0.1:1"
 })
 @AutoConfigureMockMvc
+@Sql(scripts = "file:docs/sql/056-medication-dose-records.sql", executionPhase = Sql.ExecutionPhase.BEFORE_TEST_CLASS)
 class MedicationProfileTests {
     private static final String PROFILES = "/api/medication-profiles";
 
@@ -524,6 +528,161 @@ class MedicationProfileTests {
                 Boolean.class, medicationId)).isFalse();
         assertThat(jdbc.queryForObject("SELECT next_fire_at FROM medication_reminders WHERE medication_id = ?",
                 LocalDateTime.class, medicationId)).isNull();
+    }
+
+    @Test
+    void managesOnlyTheSelectedOwnedReminderAndCancelsPendingPushes() throws Exception {
+        User owner = user("보호자");
+        var me = auth(owner, User.Role.CONSUMER);
+        var other = auth(user("다른 보호자"), User.Role.CONSUMER);
+        long family = profiles.addFamily(owner, "가족", MedicationProfileService.FamilyRelationship.PARENT).profileId();
+        ZoneId zone = ZoneId.of("Asia/Seoul");
+        LocalDate start = LocalDate.now(zone).plusDays(2);
+        long medication = medications.register(owner, family, null, "가족 약", start, null, null, null, null).medicationId();
+        Instant due = start.atTime(9, 0).atZone(zone).toInstant();
+        long id = dueReminder(medication, due, true);
+        long sibling = dueReminder(medication, due.plusSeconds(3600), false);
+        long subscription = subscriptionId(registerPushEndpoint(owner));
+        jdbc.update("""
+                INSERT INTO medication_push_deliveries
+                    (reminder_id, subscription_id, subscription_version, scheduled_at, status, next_attempt_at)
+                VALUES (?, ?, 1, ?, 'PENDING', ?)
+                """, id, subscription, start.atStartOfDay(), start.atStartOfDay());
+        String path = "/api/reminders/" + id;
+        String body = """
+                {"localTime":"18:30","weekdays":[%d],"active":true}
+                """.formatted(start.getDayOfWeek().getValue());
+        mvc.perform(patch(path).with(other).with(csrf()).contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isNotFound());
+        mvc.perform(delete(path).with(other).with(csrf())).andExpect(status().isNotFound());
+        mvc.perform(delete(path).with(me)).andExpect(status().isForbidden());
+        mvc.perform(patch(path).with(me).with(csrf()).contentType(MediaType.APPLICATION_JSON)
+                .content(body.replace("18:30", "25:00"))).andExpect(status().isBadRequest());
+        assertThat(deliveryStatuses(id)).containsExactly("PENDING");
+
+        Instant next = start.atTime(18, 30).atZone(zone).toInstant();
+        mvc.perform(patch(path).with(me).with(csrf()).contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.nextTriggerAt").value(next.toString()));
+        assertThat(jdbc.queryForObject("SELECT next_fire_at FROM medication_reminders WHERE id = ?",
+                LocalDateTime.class, id)).isEqualTo(LocalDateTime.ofInstant(next, java.time.ZoneOffset.UTC));
+        assertThat(deliveryStatuses(id)).containsExactly("SKIPPED");
+        mvc.perform(patch(path).with(me).with(csrf()).contentType(MediaType.APPLICATION_JSON)
+                .content(body.replace("true", "false"))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.active").value(false))
+                .andExpect(jsonPath("$.data.nextTriggerAt").value(nullValue()));
+        assertThat(jdbc.queryForObject("SELECT next_fire_at FROM medication_reminders WHERE id = ?",
+                LocalDateTime.class, id)).isNull();
+        mvc.perform(delete(path).with(me).with(csrf())).andExpect(status().isNoContent());
+        assertThat(deliveryStatuses(id)).isEmpty();
+        mvc.perform(delete(path).with(me).with(csrf())).andExpect(status().isNotFound());
+        mvc.perform(get("/api/medications/{id}/reminders", medication).with(me))
+                .andExpect(jsonPath("$.data.length()").value(1))
+                .andExpect(jsonPath("$.data[0].reminderId").value(sibling));
+    }
+
+    @Test
+    void includesOnlyRemainingMinutesOfTodayAndMatchingWeekdays() {
+        LocalDate day = LocalDate.of(2026, 12, 23);
+        var schedule = new MedicationDoseService.Schedule(1L, 2L, LocalTime.of(18, 0), "Asia/Seoul",
+                1 << (day.getDayOfWeek().getValue() - 1), day, day, "저녁 약");
+        Instant due = Instant.parse("2026-12-23T09:00:00Z");
+        assertThat(schedule.today(due.minusSeconds(3600)).orElseThrow().scheduledAt()).isEqualTo(due);
+        assertThat(schedule.today(due.plusSeconds(59))).isPresent();
+        assertThat(schedule.today(due.plusSeconds(60))).isEmpty();
+        assertThat(schedule.today(Instant.parse("2026-12-22T14:59:59Z"))).isEmpty();
+        assertThat(schedule.today(Instant.parse("2026-12-22T15:00:00Z"))).isPresent();
+        assertThat(schedule.today(due.plusSeconds(7 * 86400))).isEmpty();
+        var otherDay = new MedicationDoseService.Schedule(2L, 2L, LocalTime.of(18, 0), "Asia/Seoul",
+                1, day, null, "월요일 약");
+        assertThat(otherDay.today(due)).isEmpty();
+    }
+
+    @Test
+    @Transactional
+    void recordsOnlyOwnedOccurrencesAndReturnsNextUntilEmpty() throws Exception {
+        User owner = user("보호자");
+        var me = auth(owner, User.Role.CONSUMER);
+        var other = auth(user("다른 회원"), User.Role.CONSUMER);
+        long self = profiles.list(owner).getFirst().profileId();
+        long family = profiles.addFamily(owner, "가족", MedicationProfileService.FamilyRelationship.PARENT).profileId();
+        ZoneId zone = ZoneId.of("Asia/Seoul");
+        LocalDate today = LocalDate.now(zone);
+        long medication = medications.register(owner, family, null, "가족 약", today,
+                today, null, null, null).medicationId();
+        Instant due = today.atTime(23, 59).atZone(zone).toInstant();
+        long first = dueReminder(medication, due, true);
+        long second = dueReminder(medication, due, true);
+        long inactive = dueReminder(medication, due, false);
+        jdbc.update("UPDATE medication_reminders SET local_time = '23:59:00' WHERE medication_id = ?", medication);
+
+        String base = PROFILES + "/" + family + "/doses";
+        String path = base + "/" + first + "/taken";
+        String body = "{\"scheduledAt\":\"" + due + "\"}";
+        mvc.perform(get(base + "/next").with(other)).andExpect(status().isNotFound());
+        mvc.perform(put(path).with(other).with(csrf()).contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isNotFound());
+        mvc.perform(put(PROFILES + "/" + self + "/doses/" + first + "/taken").with(me).with(csrf())
+                .contentType(MediaType.APPLICATION_JSON).content(body)).andExpect(status().isNotFound());
+        mvc.perform(put(path).with(me).contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isForbidden());
+        mvc.perform(put(path).with(me).with(csrf()).contentType(MediaType.APPLICATION_JSON)
+                .content(body.replace(due.toString(), due.minusSeconds(60).toString()))).andExpect(status().isBadRequest());
+        mvc.perform(put(base + "/" + inactive + "/taken").with(me).with(csrf())
+                .contentType(MediaType.APPLICATION_JSON).content(body)).andExpect(status().isNotFound());
+        mvc.perform(get(base + "/next").with(me)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.next.reminderId").value(first))
+                .andExpect(jsonPath("$.data.next.medicationName").value("가족 약"))
+                .andExpect(jsonPath("$.data.next.scheduledAt").value(due.toString()));
+        for (int i = 0; i < 2; i++) {
+            mvc.perform(put(path).with(me).with(csrf()).contentType(MediaType.APPLICATION_JSON).content(body))
+                    .andExpect(status().isNoContent());
+        }
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM medication_dose_records WHERE reminder_id = ?",
+                Integer.class, first)).isEqualTo(1);
+        mvc.perform(get(base + "/next").with(me)).andExpect(jsonPath("$.data.next.reminderId").value(second));
+        mvc.perform(put(base + "/" + second + "/taken").with(me).with(csrf())
+                .contentType(MediaType.APPLICATION_JSON).content(body)).andExpect(status().isNoContent());
+        mvc.perform(get(base + "/next").with(me)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.next").value(nullValue()));
+        registerPushEndpoint(owner);
+        pushScheduler.process(due);
+        assertThat(deliveryStatuses(first)).isEmpty();
+        assertThat(deliveryStatuses(second)).isEmpty();
+    }
+
+    @Test
+    @Transactional
+    void completedDoseRollsOverToNextRepeatButCannotBeTakenInAdvance() throws Exception {
+        User owner = user("본인");
+        var me = auth(owner, User.Role.CONSUMER);
+        long profile = profiles.list(owner).getFirst().profileId();
+        ZoneId zone = ZoneId.of("Asia/Seoul");
+        LocalDate today = LocalDate.now(zone);
+        long medication = medications.register(owner, profile, null, "매일 약", today,
+                null, null, null, null).medicationId();
+        Instant due = today.atTime(23, 59).atZone(zone).toInstant();
+        long reminder = dueReminder(medication, due, true);
+        jdbc.update("UPDATE medication_reminders SET local_time = '23:59:00' WHERE id = ?", reminder);
+        String base = PROFILES + "/" + profile + "/doses";
+        String path = base + "/" + reminder + "/taken";
+        String body = "{\"scheduledAt\":\"" + due + "\"}";
+        mvc.perform(put(path).with(me).with(csrf()).contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isNoContent());
+        String tomorrow = due.plusSeconds(86400).toString();
+        mvc.perform(get(base + "/next").with(me)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.next.scheduledAt").value(tomorrow));
+        mvc.perform(put(path).with(me).with(csrf()).contentType(MediaType.APPLICATION_JSON)
+                .content(body.replace(due.toString(), tomorrow))).andExpect(status().isBadRequest());
+
+        // 오늘만 반복하는 요일이면 완료 후 일주일 뒤가 된다.
+        jdbc.update("UPDATE medication_reminders SET weekdays_mask = ? WHERE id = ?",
+                1 << (today.getDayOfWeek().getValue() - 1), reminder);
+        mvc.perform(get(base + "/next").with(me))
+                .andExpect(jsonPath("$.data.next.scheduledAt").value(due.plusSeconds(7 * 86400).toString()));
+        long earlier = dueReminder(medication, due, true);
+        jdbc.update("UPDATE medication_reminders SET weekdays_mask = ? WHERE id = ?",
+                1 << (today.plusDays(2).getDayOfWeek().getValue() - 1), earlier);
+        mvc.perform(get(base + "/next").with(me)).andExpect(jsonPath("$.data.next.reminderId").value(earlier));
     }
 
     @Test

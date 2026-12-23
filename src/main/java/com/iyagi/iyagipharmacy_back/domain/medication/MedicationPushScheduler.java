@@ -78,6 +78,10 @@ public class MedicationPushScheduler {
                         SELECT :reminderId, s.id, s.subscription_version, :scheduledAt, 'PENDING', :now
                         FROM web_push_subscriptions s
                         WHERE s.user_id = :ownerId AND s.is_active = TRUE
+                          AND NOT EXISTS (
+                              SELECT 1 FROM medication_dose_records
+                              WHERE reminder_id = :reminderId AND scheduled_at = :scheduledAt
+                          )
                         ON DUPLICATE KEY UPDATE scheduled_at = medication_push_deliveries.scheduled_at
                         """).param("reminderId", due.id()).param("scheduledAt", utc(scheduledAt))
                         .param("now", utc(now)).param("ownerId", medication.ownerId()).update();
