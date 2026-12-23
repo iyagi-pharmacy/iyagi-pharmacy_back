@@ -19,7 +19,8 @@ public record ConsultationCard(
         @JsonInclude(JsonInclude.Include.NON_NULL) InteractionResult.Result result,
         @JsonInclude(JsonInclude.Include.NON_NULL) String reason,
         LocalDate dataAsOf,
-        @JsonInclude(JsonInclude.Include.NON_NULL) InteractionReview review
+        @JsonInclude(JsonInclude.Include.NON_NULL) InteractionReview review,
+        @JsonInclude(JsonInclude.Include.NON_NULL) String pillImageUrl
 ) {
     public record Clue(String field, String value) {}
     // DUR 판정과 각 품목의 허가 근거를 분리해 이전 상담을 열 때도 같은 비교 결과를 보여 준다.
@@ -31,7 +32,7 @@ public record ConsultationCard(
     public ConsultationCard(Long productId, String title, String description, String sourceName, String sourceUrl,
                             String precautions, String directions, String adverseEffects) {
         this(productId, title, description, sourceName, sourceUrl, precautions, directions, adverseEffects,
-                null, null, null, null, null, null, null, null, null);
+                null, null, null, null, null, null, null, null, null, null);
     }
 
     public static ConsultationCard interaction(List<Long> ids, InteractionResult evidence, InteractionReview review) {
@@ -45,6 +46,6 @@ public record ConsultationCard(
         return new ConsultationCard(null, title, evidence.reason(),
                 source == null ? null : source.name(), source == null ? null : source.url(),
                 null, null, null, null, "INTERACTION", null, sources,
-                ids, evidence.result(), evidence.reason(), evidence.dataAsOf(), review);
+                ids, evidence.result(), evidence.reason(), evidence.dataAsOf(), review, null);
     }
 }

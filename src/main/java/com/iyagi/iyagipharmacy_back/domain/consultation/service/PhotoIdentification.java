@@ -10,7 +10,9 @@ import org.springframework.stereotype.Service;
 @Service
 public class PhotoIdentification {
     public enum Status { CANDIDATES, UNREADABLE, NO_MATCH, TOO_MANY }
-    public record Candidate(long productId, String name, String type, List<Clue> matchedClues, List<Source> sources) {}
+    private static final int MAX_CARDS = 3;
+    public record Candidate(long productId, String name, String type, List<Clue> matchedClues,
+                            List<Source> sources, String pillImageUrl) {}
     public record Result(Status status, String message, List<Candidate> cards) {}
 
     private final PhotoFiles files;
@@ -52,7 +54,7 @@ public class PhotoIdentification {
         }
         // 여러 품목의 단서를 합치거나 임의로 일부 후보만 보여주지 않는다.
         if (clues.items().size() > 5) return tooMany(clues.imageType());
-        if (clues.imageType() == PhotoClues.Kind.PILL) return searchPills(clues.items());
+        if (clues.imageType() == PhotoClues.Kind.PILL) return searchPills(clues);
         var cards = new LinkedHashMap<Long, Candidate>();
         boolean searchable = false;
         for (var item : clues.items()) {
@@ -67,15 +69,19 @@ public class PhotoIdentification {
         if (cards.isEmpty()) {
             return new Result(Status.NO_MATCH, "공식 자료와 일치하는 후보를 찾지 못했어요. " + guidance(clues.imageType()) + " 불확실하면 약사에게 확인해 주세요.", List.of());
         }
-        String note = "사진만으로 확정할 수 없어요. 아래 후보 중 일치하는 품목을 선택해 주세요.";
+        String note = "포장에 적힌 단서로 후보를 찾았어요. 사진만으로 확정할 수 없으니 제품명과 함량을 대조해 주세요.";
         if (cards.size() > 1 && clues.items().stream().anyMatch(item -> missing(item.strength()))) {
             note += " 함량이 보이지 않는 경우 제품명 옆의 숫자와 단위까지 함께 촬영해 주세요.";
         }
-        return new Result(Status.CANDIDATES, note + " 불확실하면 약사에게 확인해 주세요.", List.copyOf(cards.values()));
+        if (cards.size() > MAX_CARDS) note += " 후보가 많아 최대 3개만 표시해요.";
+        return new Result(Status.CANDIDATES, note + " 불확실하면 약사에게 확인해 주세요.",
+                cards.values().stream().limit(MAX_CARDS).toList());
     }
 
-    private Result searchPills(List<PhotoClues.Item> items) {
-        record Group(int position, int priority, List<Candidate> cards) {}
+    private record Group(int position, int priority, List<Candidate> cards, boolean corrected) {}
+
+    private Result searchPills(PhotoClues clues) {
+        var items = clues.items();
         var groups = new ArrayList<Group>();
         boolean searchable = false;
         boolean ambiguous = false;
@@ -83,22 +89,37 @@ public class PhotoIdentification {
             var item = items.get(i);
             if (!evidence.searchable(PhotoClues.Kind.PILL, item)) continue;
             searchable = true;
-            if (items.indexOf(item) != i) continue;
+            if (clues.vectors().isEmpty() && items.indexOf(item) != i) continue;
             boolean marked = (item.imprintFront() != null && !item.imprintFront().isBlank())
                     || (item.imprintBack() != null && !item.imprintBack().isBlank());
             var exact = marked ? evidence.find(PhotoClues.Kind.PILL, item) : List.<Candidate>of();
-            if (exact.size() > 5) {
-                ambiguous = true;
-                continue;
+            boolean corrected = Boolean.TRUE.equals(item.ocrVariant());
+            String proposed = clues.visionMarks().get(i + 1);
+            if (!marked && proposed != null) {
+                // Vision은 문자만 제안한다. 공식 각인과 관찰한 면의 색·형태·분할선이 모두 맞아야 한다.
+                var check = new PhotoClues.Item(proposed, null, item.shape(), item.colors(),
+                        item.lineFront(), null, null, null, null, true);
+                exact = evidence.find(PhotoClues.Kind.PILL, check);
+                corrected = !exact.isEmpty();
             }
             if (!exact.isEmpty()) {
-                groups.add(new Group(i + 1, Boolean.TRUE.equals(item.ocrVariant()) ? 2 : 3, exact));
-            } else if (!Boolean.TRUE.equals(item.ocrVariant())) {
-                var similar = evidence.similar(item);
-                if (!similar.isEmpty()) groups.add(new Group(i + 1, marked ? 2 : 1, similar));
+                groups.add(new Group(i + 1, corrected ? 2 : 3, exact, corrected));
+            } else if (!corrected) {
+                var similar = evidence.nearMark(item);
+                if (similar.isEmpty()) similar = evidence.similar(item);
+                if (!similar.isEmpty()) groups.add(new Group(i + 1, marked ? 2 : 1, similar, false));
             }
         }
         if (!searchable) return unreadable();
+        var similarities = PillSimilarity.compare(clues.vectors(),
+                groups.stream().map(g -> new PillSimilarity.Input(g.position(), g.cards())).toList());
+        var ranked = new ArrayList<Group>();
+        for (var group : groups) {
+            var ordered = PillSimilarity.rank(group.cards(), similarities.get(group.position()));
+            if (ordered.isEmpty()) ambiguous = true;
+            else ranked.add(new Group(group.position(), group.priority(), ordered, group.corrected()));
+        }
+        groups = ranked;
         if (groups.isEmpty()) {
             if (ambiguous) return new Result(Status.TOO_MANY, "구분하기 어려워요. " + pillGuidance(items), List.of());
             return new Result(Status.NO_MATCH, "공식 자료와 일치하는 후보를 찾지 못했어요. "
@@ -108,30 +129,32 @@ public class PhotoIdentification {
         var cards = new LinkedHashMap<Long, Candidate>();
         // 같은 우선순위에서는 한 낱알의 결과가 다른 낱알을 밀어내지 않도록 번갈아 표시한다.
         for (int priority = 3; priority >= 1; priority--) {
-            for (int rank = 0; rank < 5 && cards.size() < 5; rank++) {
+            for (int rank = 0; rank < MAX_CARDS && cards.size() < MAX_CARDS; rank++) {
                 for (var group : groups) {
-                    if (group.priority() != priority || group.cards().size() <= rank || cards.size() == 5) continue;
+                    if (group.priority() != priority || group.cards().size() <= rank || cards.size() == MAX_CARDS) continue;
                     var card = group.cards().get(rank);
                     var matches = new ArrayList<Clue>();
                     if (items.size() > 1) matches.add(new Clue("PILL", "낱알 " + group.position()));
                     if (priority < 3) matches.add(new Clue("SIMILAR", priority == 2 ? "유사 후보" : "외형 유사 후보"));
-                    boolean corrected = Boolean.TRUE.equals(items.get(group.position() - 1).ocrVariant());
+                    boolean corrected = group.corrected();
                     for (var clue : card.matchedClues()) {
                         matches.add(corrected && "IMPRINT".equals(clue.field())
                                 ? new Clue("OCR_VARIANT", "공식 각인 " + clue.value() + "과 대조 필요") : clue);
                     }
                     cards.putIfAbsent(card.productId(), new Candidate(card.productId(), card.name(), card.type(),
-                            List.copyOf(matches), card.sources()));
+                            List.copyOf(matches), card.sources(), card.pillImageUrl()));
                 }
             }
         }
         String note = groups.stream().anyMatch(group -> group.priority() < 3)
-                ? "유사 후보는 외형이나 일부 각인이 비슷한 품목의 예시로, 최대 5개만 표시해요. 동일한 약이라는 뜻은 아니에요."
+                ? "유사 후보는 외형이나 일부 각인이 비슷한 품목의 예시로, 최대 3개만 표시해요. 동일한 약이라는 뜻은 아니에요."
                 : "사진만으로 확정할 수 없어요. 양면 각인과 포장 정보를 대조해 주세요.";
         if (items.size() == 1 && (cards.size() > 1 || groups.getFirst().priority() < 3)) {
             note += " " + pillGuidance(items);
         }
-        if (items.size() > 1) note += " 같은 단서는 묶어서 표시하며 일부 낱알은 결과가 없을 수 있어요.";
+        if (items.size() == 1 && groups.getFirst().priority() == 3 && groups.getFirst().cards().size() > MAX_CARDS)
+            note += " 여러 후보 중 최대 3개만 표시해요.";
+        if (items.size() > 1) note += " 최대 3개만 표시해요. 일부 낱알은 결과가 없을 수 있어요.";
         return new Result(Status.CANDIDATES, note + " 사진 결과만으로 복용하지 말고 약사에게 확인해 주세요.",
                 List.copyOf(cards.values()));
     }

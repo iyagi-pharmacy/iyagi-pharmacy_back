@@ -45,6 +45,29 @@ public class SymptomConsultation {
         };
     }
 
+    List<String> photoDescriptions(PhotoIdentification.Result result) {
+        if (result.cards().isEmpty()) return List.of(result.message());
+        var chunks = new ArrayList<String>();
+        chunks.add(result.message());
+        Map<Long, SymptomEvidenceRepository.Document> effects;
+        try {
+            effects = repository.photoEffects(result.cards().stream().map(PhotoIdentification.Candidate::productId).toList());
+        } catch (org.springframework.dao.DataAccessException unavailable) {
+            // 효능 조회 장애가 있어도 사진 판독 결과와 재촬영 안내는 유지한다.
+            chunks.add("\n지금은 후보별 효능을 불러오지 못했어요. 잠시 후 품목을 선택해 다시 확인해 주세요.");
+            return chunks;
+        }
+        chunks.add("\n\n후보별로 어떤 때 쓰는 약인지 살펴볼게요.");
+        int index = 0;
+        for (var candidate : result.cards()) {
+            var doc = effects.get(candidate.productId());
+            String effect = doc == null ? "이 품목의 효능 자료를 찾지 못했어요." : DrugSummary.effectPreview(doc);
+            chunks.add("\n\n" + (++index) + ". " + candidate.name() + "\n" + effect);
+        }
+        chunks.add("\n\n포장이나 각인과 일치하는 후보를 선택하면 복용법과 주의사항도 알려드릴게요.");
+        return chunks;
+    }
+
     private boolean repeatDose(String question) {
         return question.replaceAll("\\s+", "").matches(".*(또|다시|한번더|하나더|한알더|추가로)(먹|복용|마셔|써).*");
     }

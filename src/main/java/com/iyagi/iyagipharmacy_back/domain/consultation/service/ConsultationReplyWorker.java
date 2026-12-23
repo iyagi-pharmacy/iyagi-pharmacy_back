@@ -3,7 +3,6 @@ package com.iyagi.iyagipharmacy_back.domain.consultation.service;
 import com.iyagi.iyagipharmacy_back.domain.consultation.controller.ConsultationEventsStreams;
 
 import com.iyagi.iyagipharmacy_back.domain.consultation.dto.ConsultationCard;
-import java.util.List;
 import java.util.Map;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -79,7 +78,7 @@ public class ConsultationReplyWorker {
                 var result = photos.identify(event.userId(), event.fileId());
                 reply = photoReply(result);
                 // 후보 선택 전에 저장을 확정하고, 제목 생성 여부를 판단할 수 있도록 판독 상태도 전달한다.
-                saved = consultationService.saveFinalReply(roomId, jobId, result.message(), reply.cards(), result.status());
+                saved = consultationService.saveFinalReply(roomId, jobId, String.join("", reply.chunks()), reply.cards(), result.status());
                 if (!saved) return;
             } else if (event.interaction() != null) {
                 reply = interactions.answer(event.question(), event.interaction());
@@ -119,9 +118,9 @@ public class ConsultationReplyWorker {
                     .collect(java.util.stream.Collectors.joining(" · "));
             return new ConsultationCard(candidate.productId(), candidate.name(), description, source.name(), source.url(),
                     null, null, null, candidate.name(), candidate.type(), candidate.matchedClues(), candidate.sources(),
-                    null, null, null, null, null);
+                    null, null, null, null, null, candidate.pillImageUrl());
         }).toList();
-        return new SymptomConsultation.Reply(List.of(result.message()), cards);
+        return new SymptomConsultation.Reply(symptoms.photoDescriptions(result), cards);
     }
 
     private void reportFailure(MessageAccepted event, boolean claimed, RuntimeException failure) {

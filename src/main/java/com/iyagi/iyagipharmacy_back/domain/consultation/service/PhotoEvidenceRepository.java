@@ -20,11 +20,26 @@ class PhotoEvidenceRepository {
     private static final String DETAIL = "https://nedrug.mfds.go.kr/pbp/CCBBB01/getItemDetail?itemSeq=";
     private static final String PILL_SOURCE = "https://www.data.go.kr/data/15057639/openapi.do";
     private static final String SELECT = """
-            SELECT id, item_code, name, category, manufacturer, strength, source_url,
+            SELECT id, item_code, name, category, manufacturer, strength, source_url, pill_image_url,
                    imprint_front, imprint_back, pill_shape, pill_color1, pill_color2, line_front, line_back
             FROM drug_products WHERE
             """;
+    static final int SHORTLIST = 10;
+    private static final String IMAGE_PREFIX = "https://nedrug.mfds.go.kr/pbp/cmn/itemImageDownload/";
     private final JdbcTemplate db;
+
+    static String imageKey(String url) {
+        if (url == null || !url.startsWith(IMAGE_PREFIX)) return null;
+        String key = url.substring(IMAGE_PREFIX.length());
+        return key.matches("[a-zA-Z0-9_-]{1,160}") ? key : null;
+    }
+
+    private static Candidate card(ResultSet rows, List<Clue> clues, boolean pill) throws SQLException {
+        String image = rows.getString("pill_image_url");
+        return new Candidate(rows.getLong("id"), rows.getString("name"), type(rows.getString("category")),
+                List.copyOf(clues), sources(pill, rows.getString("source_url")), imageKey(image) == null ? null : image);
+    }
+
 
     PhotoEvidenceRepository(JdbcTemplate db) {
         this.db = db;
@@ -49,8 +64,8 @@ class PhotoEvidenceRepository {
                 sql = "pill_identified=TRUE AND pill_shape=?";
                 args = new Object[]{item.shape().strip()};
             } else {
-                sql = "pill_identified=TRUE AND (LOWER(REPLACE(imprint_front,' ',''))=?"
-                        + " OR LOWER(REPLACE(imprint_back,' ',''))=?)";
+                sql = "pill_identified=TRUE AND (LOWER(REPLACE(REPLACE(imprint_front,'분할선',''),' ',''))=?"
+                        + " OR LOWER(REPLACE(REPLACE(imprint_back,'분할선',''),' ',''))=?)";
                 args = new Object[]{norm(mark), norm(mark)};
             }
         } else {
@@ -60,17 +75,16 @@ class PhotoEvidenceRepository {
             args = new Object[]{name + "%"};
         }
 
-        // 단서가 여럿이면 전부 대조한 뒤에만 후보 수를 제한한다.
+        // 낱알은 이미지 비교 전 등록순으로 잘라내지 않는다. 포장만 광범위 검색을 제한한다.
         ResultSetExtractor<List<Candidate>> extract = rows -> {
             var cards = new ArrayList<Candidate>();
-            while (rows.next() && cards.size() < 6) {
+            while ((pill || cards.size() <= 5) && rows.next()) {
                 String url = rows.getString("source_url");
                 if (!(DETAIL + rows.getString("item_code")).equals(url)) continue;
                 var matches = new ArrayList<Clue>();
                 boolean matched = pill ? pillMatches(rows, item, matches) : labelMatches(rows, item, matches);
                 if (!matched) continue;
-                cards.add(new Candidate(rows.getLong("id"), rows.getString("name"), type(rows.getString("category")),
-                        List.copyOf(matches), sources(pill, url)));
+                cards.add(card(rows, matches, pill));
             }
             return cards;
         };
@@ -92,7 +106,7 @@ class PhotoEvidenceRepository {
                 || !blank(item.imprintBack()) || !blank(item.lineBack())) return List.of();
         String mark = blank(item.imprintFront()) ? "" : norm(item.imprintFront());
         if (mark.isEmpty()) requireEvidence(true);
-        if (!mark.isEmpty() && !mark.matches("[a-z0-9]{3,8}")) return List.of();
+        if (!mark.isEmpty() && !mark.matches("[a-z0-9]{2,8}")) return List.of();
         String shape = item.shape().strip();
         String related = switch (shape) {
             case "장방형" -> "타원형";
@@ -121,8 +135,8 @@ class PhotoEvidenceRepository {
                     int sideScore;
                     if (mark.isEmpty()) sideScore = blank(actual) ? 3 : 1;
                     else if (blank(actual)) continue;
-                    else if (norm(actual).equals(mark)) sideScore = 40;
-                    else if (List.of(actual.toLowerCase(Locale.ROOT).split("\\s+")).contains(mark)) sideScore = 20;
+                    else if (norm(actual.replace("분할선", "")).equals(mark)) sideScore = 40;
+                    else if (mark.length() >= 3 && List.of(actual.toLowerCase(Locale.ROOT).split("\\s+")).contains(mark)) sideScore = 20;
                     else continue;
                     score = Math.max(score, sideScore);
                 }
@@ -131,7 +145,7 @@ class PhotoEvidenceRepository {
                 if (!blank(item.lineFront())) clues.add(new Clue("LINE", item.lineFront()));
                 if (shape.equals(actualShape)) {
                     clues.add(new Clue("SHAPE", shape));
-                    score += 8;
+                    score += 12;
                 } else if (mark.isEmpty() && item.colors().size() == 1 && blank(item.lineFront())) continue;
                 String first = rows.getString("pill_color1");
                 String second = rows.getString("pill_color2");
@@ -144,15 +158,45 @@ class PhotoEvidenceRepository {
                 }
                 if (!compatible) continue;
                 if (item.colors().size() == 1 && !blank(second) && !second.equals(first)) continue;
-                if (best.size() == 5 && best.getLast().score() >= score) continue;
-                var card = new Candidate(rows.getLong("id"), rows.getString("name"), type(rows.getString("category")),
-                        List.copyOf(clues), sources(true, url));
+                var card = card(rows, clues, true);
                 best.add(new Ranked(score, card));
-                best.sort(java.util.Comparator.comparingInt(Ranked::score).reversed());
-                if (best.size() > 5) best.removeLast();
+
             }
-            return best.stream().map(Ranked::card).toList();
+            return best.stream().sorted(java.util.Comparator.comparingInt(Ranked::score).reversed())
+                    .map(Ranked::card).toList();
         }, shape, related, color, color);
+    }
+
+    // 한 면에서 확실히 읽힌 긴 각인에 한해 외형 요소 하나가 다르면 차이를 표시한다.
+    // 양면 충돌이나 문자 보정 결과에는 이 완화 경로를 적용하지 않는다.
+    List<Candidate> nearMark(Item item) {
+        if (blank(item.imprintFront()) || !norm(item.imprintFront()).matches("[a-z0-9]{3,8}")
+                || !blank(item.imprintBack()) || !blank(item.lineBack()) || Boolean.TRUE.equals(item.ocrVariant())
+                || blank(item.shape()) || item.colors() == null || item.colors().size() != 1
+                || blank(item.colors().getFirst())) return List.of();
+        String mark = norm(item.imprintFront());
+        return db.query(SELECT + """
+                pill_identified=TRUE AND (LOWER(REPLACE(REPLACE(imprint_front,'분할선',''),' ',''))=?
+                  OR LOWER(REPLACE(REPLACE(imprint_back,'분할선',''),' ',''))=?) ORDER BY id
+                """, (ResultSetExtractor<List<Candidate>>) rows -> {
+            var cards = new ArrayList<Candidate>();
+            while (rows.next()) {
+                if (!(DETAIL + rows.getString("item_code")).equals(rows.getString("source_url"))) continue;
+                var clues = new ArrayList<Clue>();
+                if (!sides(rows, item, "front", "back", clues)) {
+                    clues.clear();
+                    if (!sides(rows, item, "back", "front", clues)) continue;
+                }
+                boolean shape = match("SHAPE", item.shape(), rows.getString("pill_shape"), clues);
+                String color = item.colors().getFirst();
+                boolean sameColor = match("COLOR", color, rows.getString("pill_color1"), clues)
+                        || match("COLOR", color, rows.getString("pill_color2"), clues);
+                if (shape == sameColor) continue;
+                clues.add(new Clue("DIFFERENCE", shape ? "색상 확인 필요" : "모양 확인 필요"));
+                cards.add(card(rows, clues, true));
+            }
+            return cards;
+        }, mark, mark);
     }
 
     private static List<Source> sources(boolean pill, String url) {
@@ -210,7 +254,9 @@ class PhotoEvidenceRepository {
 
     private static boolean match(String field, String observed, String official, List<Clue> clues) {
         if (blank(observed)) return true;
-        if (blank(official) || !norm(observed).equals(norm(official))) return false;
+        if (blank(official)) return false;
+        String value = "IMPRINT".equals(field) ? official.replace("분할선", "") : official;
+        if (!norm(observed).equals(norm(value))) return false;
         var clue = new Clue(field, official);
         if (!clues.contains(clue)) clues.add(clue);
         return true;
