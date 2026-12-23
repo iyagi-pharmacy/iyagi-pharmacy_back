@@ -78,6 +78,7 @@ final class DurImport {
         var mapper = new JsonMapper();
         Map<Rule, String> rules = new HashMap<>();
         Set<Integer> pages = new HashSet<>();
+        Set<String> missingCodes = new HashSet<>();
         int total = 0;
         int size = 0;
         for (File file : files) {
@@ -106,19 +107,27 @@ final class DurImport {
                 throw new IllegalArgumentException(file.getName() + " DUR 응답 건수 불일치");
             }
             for (JsonNode item : items) {
-                addRule(item.has("item") ? item.path("item") : item, products, rules);
+                addRule(item.has("item") ? item.path("item") : item, products, rules, missingCodes);
             }
+        }
+        if (!missingCodes.isEmpty()) {
+            System.out.printf("DUR 원본 중 로컬 품목과 연결되지 않은 품목기준코드 %d개 (예시 %s)%n",
+                    missingCodes.size(), missingCodes.stream().sorted().limit(5).toList());
         }
         if (rules.isEmpty()) throw new IllegalArgumentException("연결 가능한 병용금기 규칙이 없습니다.");
         return rules;
     }
 
-    private static void addRule(JsonNode row, Map<String, Long> products, Map<Rule, String> rules) {
+    private static void addRule(JsonNode row, Map<String, Long> products, Map<Rule, String> rules, Set<String> missingCodes) {
         if (!"병용금기".equals(required(row, "TYPE_NAME"))) {
             throw new IllegalArgumentException("병용금기 자료를 확인하세요.");
         }
-        Long first = products.get(required(row, "ITEM_SEQ"));
-        Long second = products.get(required(row, "MIXTURE_ITEM_SEQ"));
+        String firstCode = required(row, "ITEM_SEQ");
+        String secondCode = required(row, "MIXTURE_ITEM_SEQ");
+        Long first = products.get(firstCode);
+        Long second = products.get(secondCode);
+        if (first == null) missingCodes.add(firstCode);
+        if (second == null) missingCodes.add(secondCode);
         if (first == null || second == null || first.equals(second)) return;
 
         String code = required(row, "TYPE_CODE");

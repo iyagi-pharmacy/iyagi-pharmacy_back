@@ -80,11 +80,25 @@ class InteractionEvidence {
         add(summary, drug, Field.precautions, drug.getPrecautions());
         add(summary, drug, Field.adverseEffects, drug.getAdverseEffects());
         add(summary, drug, Field.interactions, drug.getInteractions());
-        return summary.excerpts();
+        var entries = new ArrayList<>(summary.excerpts());
+        // 전용 상호작용 필드가 있어도 주의사항의 별도 절에 추가된 문단을 함께 검토한다.
+        if (drug.getInteractions() != null && !drug.getInteractions().isBlank()
+                && drug.getPrecautions() != null && drug.getSourceUrl() != null && !drug.getSourceUrl().isBlank()) {
+            var embedded = new DrugSummary();
+            embedded.add(Field.interactions, new SymptomEvidenceRepository.Document(drug.getName(),
+                    drug.getPrecautions(), "식품의약품안전처 의약품안전나라", drug.getSourceUrl()), true);
+            for (var item : embedded.excerpts()) {
+                if (!item.text().matches(".*(병용|함께|같이|동시|투여 중|복용 중).*")) continue;
+                if (entries.stream().noneMatch(e -> e.text().equals(item.text()))) {
+                    entries.add(new SymptomModel.Excerpt(entries.size() + 1, Field.interactions, item.text()));
+                }
+            }
+        }
+        return List.copyOf(entries);
     }
 
     private static void add(DrugSummary summary, DrugProduct drug, Field field, String text) {
-        // 전용 원문이 없는 경우에만 주의사항 안의 명시적인 상호작용·이상반응 절을 발췌한다.
+        // 전용 원문이 없는 항목은 주의사항의 명시적인 절로 대체한다.
         boolean embedded = text == null || text.isBlank();
         if (embedded && (field == Field.interactions || field == Field.adverseEffects)) {
             text = drug.getPrecautions();

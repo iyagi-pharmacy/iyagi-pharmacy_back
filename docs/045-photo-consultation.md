@@ -58,38 +58,54 @@ python3.12 -m venv .venv-photo
 
 - `APP_PHOTO_REDACTOR`를 지정하지 않거나 `local`로 설정한다. 이전에 임의로 입력한 경로 또는 빈 값이 있으면 삭제한다. 서버 재시작 후 새 `clientMessageId`로 요청한다.
 - 절대 경로를 직접 지정하면 기존 사용자 지정 프로그램을 사용한다. 이때는 표준 입력으로 원본 사진을 받고 표준 출력으로 비식별화 PNG를 반환하는 신뢰할 수 있는 프로그램이 필요하다.
-- 로컬 모드에서는 서버가 공식 품목명·제조사·각인 사전을 JSON 한 줄로 전송한 뒤 원본 바이트를 전달한다. Python 프로세스는 DB 접속 정보와 AI 키를 받지 않는다. 모델은 준비 명령에서만 내려받는다.
+- 로컬 모드에서는 OCR 프로세스를 재사용한다. 매 요청마다 사전과 사진의 바이트 길이 두 개를 각각 4바이트 빅엔디언으로 보내고 공식 품목명·제조사·각인 사전 JSON과 원본을 전달한다. 응답도 길이와 데이터 순서이며 길이 0은 판독 불가다. 프로세스가 종료되거나 시간 제한을 넘기면 다음 요청에서 다시 시작한다. Python 프로세스는 DB 접속 정보와 AI 키를 받지 않는다. 모델은 준비 명령에서만 내려받는다.
 - 문서는 공식 품목명과 제형, 확인된 함량과 제조사만 새 화면에 그린다. 가상 이름이나 번호가 있는 원본 줄, 바코드, 메타데이터는 복사하지 않는다. 낱알은 단순한 배경에서 한 개의 윤곽과 등록된 각인을 읽을 때 대표색, 윤곽, 각인과 감지한 분할선을 다시 그린다.
 - OCR에 필요한 공식 정보가 없거나 실행 파일·모델이 없을 때, 처리 중 다른 요청이 들어오거나 30초 제한을 초과할 때는 작업 오류가 발생한다. 안전하게 분리할 수 있는 단서가 없으면 외부 요청 없이 재촬영을 안내한다.
-- 이 방식은 외부 전송용 이미지에 적용된다. 로컬 비공개 저장소의 원본은 유지된다. OCR 누락, 오인식, 다색 낱알의 대표색 손실이 가능하다. 테스트는 가상 데이터로 진행한다.
+- 이 방식은 외부 전송용 이미지에 적용된다. 로컬 비공개 저장소의 원본은 유지된다. OCR 누락, 오인식, 다색 낱알의 대표색 손실이 가능하다. 기본 테스트에는 가상 데이터를 사용하고 별도 평가에는 공개 약 사진을 사용한다.
 
-### 처리 코드
+### 낱알 검색과 공식 사진 비교
 
-[PhotoReader.java 20행](../src/main/java/com/iyagi/iyagipharmacy_back/domain/consultation/service/PhotoReader.java#L20)
+1. [로컬 전처리](../scripts/redact-photo.py)는 낱알별로 각인과 색, 모양, 분할선을 읽는다. 배경 대비가 약하면 윤곽을 재탐색하고, 짧은 각인의 재판독은 서로 다른 회전에서 일치해야 인정한다. 배경 명암을 제거하고 양각과 음각의 양쪽 극성을 확대해 영문 OCR로 재확인한다. 여섯 글자 이상인 영문 각인의 한 글자 보정은 두 가지 이상 축척에서 같은 사전 항목 하나로 좁혀질 때만 유사 후보로 인정한다. 숫자를 한 글자씩 바꾸거나 함량으로 해석하지 않는다. 기존 환경에서는 위의 `--prepare` 명령으로 영문 가중치를 설치해야 한다.
+   각인을 읽지 못하면 낱알 내부의 저대비 획만 추출해 재구성한 흑백 PNG로 Vision에 한 번 물어본다. 반환된 줄 수와 영숫자 형식, 해당 낱알의 DB 단서를 검증한다. 모양만 모호한 경우에는 외곽과 등록 각인을 다시 그린 그림을 사용한다. 호출 실패 시 로컬 검색을 계속한다.
+2. [후보 조회](../src/main/java/com/iyagi/iyagipharmacy_back/domain/consultation/service/PhotoEvidenceRepository.java)는 앞뒷면을 뒤집어도 각인과 분할선을 같은 면끼리 대조한다. 각인에 섞인 ‘분할선’은 문자에서 제외한다. 한 면에서 세 글자 이상 일치하고 외형 하나가 다르면 확인할 차이를 표시한다. 양면이 충돌하거나 문자를 보정한 경우에는 이 조건을 완화하지 않는다.
+3. [사진 특징 벡터](../scripts/pill_vectors.py)는 긴 축을 기준으로 정렬한 뒤 가로세로 비율, 양쪽의 Lab 색상, 각인 주변의 국소 대비를 기록한다. 학습 모델 없이 OpenCV와 NumPy를 이용한다. [순위 계산](../src/main/java/com/iyagi/iyagipharmacy_back/domain/consultation/service/PillSimilarity.java)은 후보를 추린 뒤 각인 40점, 모양 12점, 색상별 10점, 분할선 5점, 공식 사진과의 유사도 최대 30점을 반영한다. 점수는 상대 순위에만 사용한다.
+4. 공식 사진을 미리 벡터로 변환해 `.venv-photo/pill-index-v1/catalog.npz`에서 불러온다. 앞뒷면을 각각 비교하고 같은 품목에서 더 높은 점수를 사용한다. 각 낱알의 단서와 일치하는 모든 품목을 이미지로 비교한 뒤 10개까지 추린다. 작은 후보 집합에서 일부 사진이 없으면 기존 단서로 정렬한다. 10개가 넘을 때는 색인 수록률이 90%에 못 미치거나 상위 사진을 구별할 수 없으면 등록순으로 추측하지 않고 재촬영을 안내한다. 사용자 사진 벡터는 저장하지 않는다.
+5. SSE와 이력에 최대 3개 후보 및 선택 필드 `pillImageUrl`을 제공한다. 식약처 등록 사진 로딩에 실패해도 후보 설명과 선택 기능은 유지한다. 판독이 어렵거나 구분할 수 없는 후보가 너무 많으면 다시 촬영하도록 안내한다.
 
-```java
-byte[] sanitized = redactor.sanitize(original);
+### 환경별 공식 사진 색인 준비
+
+의약품을 적재한 다음 아래 조회 결과를 헤더 없이 `image-urls.txt`에 한 줄에 한 주소씩 저장한다. DB 스키마 변경은 없다. 공식 사진을 전부 내려받으므로 처음 실행 시 수 GB의 전송량이 발생할 수 있다. 공식 사진 원본은 보관하지 않는다. 색인과 모델 가중치는 Git으로 공유되지 않는다.
+
+```sql
+SELECT pill_image_url
+FROM drug_products
+WHERE pill_identified = TRUE
+  AND pill_image_url LIKE 'https://nedrug.mfds.go.kr/pbp/cmn/itemImageDownload/%';
 ```
 
-[PhotoReader.java 34행](../src/main/java/com/iyagi/iyagipharmacy_back/domain/consultation/service/PhotoReader.java#L34)
+아래 명령은 기존 파일을 재사용하고 누락된 항목을 내려받아 색인을 교체한다. 출력된 품목 수와 위 목록의 중복 제거 건수를 대조한다. 의약품을 다시 적재하면 목록을 새로 내보내고 같은 명령을 실행한다. `--pack`은 네트워크 없이 캐시에서만 색인을 다시 만든다.
 
-```java
-.media(MimeTypeUtils.IMAGE_PNG, new ByteArrayResource(sanitized)))
-.call().entity(PhotoClues.class);
+```sh
+.venv-photo/bin/python -I -B scripts/pill_vectors.py --prepare < image-urls.txt
 ```
 
-모델은 사진 유형과 품목별 단서만 반환한다. [PhotoEvidenceRepository](../src/main/java/com/iyagi/iyagipharmacy_back/domain/consultation/service/PhotoEvidenceRepository.java)는 낱알 양면의 순서가 바뀌어도 같은 면의 각인과 분할선을 함께 비교한다. 포장과 처방전은 품목명으로 조회한 후 확인된 함량과 제조사를 대조한다. 한 사진에 여러 약이 있어도 단서를 품목별로 분리한다.
+### 공개 사진 표본 평가
 
-[PhotoEvidenceRepository.java 87행](../src/main/java/com/iyagi/iyagipharmacy_back/domain/consultation/service/PhotoEvidenceRepository.java#L87)
+`PILL_SAMPLE_DIR`에는 공개 사진만 둔다. `sample.csv`는 첫 행에 헤더를 넣고 품목마다 `item_code,pill_image_url,imprint_front,imprint_back,pill_shape,pill_color1,pill_color2`를 기록한다. 각 필드는 쉼표가 없는 값으로 준비하고 사진 파일은 `품목기준코드.jpg`로 둔다. 표본의 품목을 H2에 적재한 후 실제 로컬 OCR과 후보 검색을 실행한다. 모의 Vision 클라이언트를 사용하므로 외부 AI 응답 속도는 포함되지 않는다.
 
-```java
-if (!sides(r, item, "front", "back", clues)) {
-    clues.clear();
-    if (!sides(r, item, "back", "front", clues)) return false;
-}
+```sh
+PILL_SAMPLE_DIR=/path/to/sample sh ./mvnw -Dtest=PhotoSampleTests test
 ```
 
-판독 불가, 일치 후보 없음, 후보 5개 초과는 각각 안내 문구와 빈 카드 목록을 반환한다. 모델 호출이나 공식 자료 조회가 실패하면 작업 오류로 처리한다.
+출력의 `PILL_METRICS`에서 첫 후보 정답 수, 세 후보 내 정답 수, 빈 결과 수와 평균 처리 시간을 확인한다. 등록 사진을 그대로 질의하면 같은 원본이 비교 대상에 있어 실제 휴대전화 촬영보다 유리할 수 있다. 실사용 평가에는 같은 약을 별도로 촬영한 사진을 사용한다.
+
+### 단일 사진 회귀 검사
+
+`PILL_REGRESSION_CATALOG`에 식별 자료 스냅샷의 경로를 지정한다. 각 줄은 DB의 ID, 품목기준코드, 공식 사진 URL의 마지막 경로, 앞면 각인, 뒷면 각인, 모양, 색상 1, 색상 2, 앞면 분할선, 뒷면 분할선 순서의 JSON 배열이다. `PILL_REGRESSION_IMAGE`에는 검증할 사진 경로, `PILL_REGRESSION_CODE`에는 정답 품목기준코드를 지정한다. 사진과 스냅샷은 저장소에 올리지 않는다. 실제 OCR과 H2 검색을 실행하며 Vision은 모의 클라이언트를 사용한다.
+
+```sh
+sh ./mvnw -Dtest=PhotoSampleTests#findsExpectedProductInCatalogSnapshot test
+```
 
 ## 4단계 · 상담 메시지 접수와 SSE (`e194356`)
 

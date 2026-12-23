@@ -79,6 +79,9 @@ class PhotoConversationTests {
                 CREATE OR REPLACE VIEW drug_evidence_documents AS
                 SELECT id product_id, name product_name, 'precautions' field_name, precautions content,
                        '식약처' source_name, source_url, 0 is_otc FROM drug_products
+                UNION ALL
+                SELECT id, name, 'effects', CONCAT('허가 효능 ', id), '식약처', source_url, 0
+                FROM drug_products WHERE id = 22
                 """);
         for (long id : List.of(11L, 22L, 33L)) {
             db.update("""
@@ -88,6 +91,7 @@ class PhotoConversationTests {
                     """, id, String.valueOf(id), "품목" + id, "공식 주의사항 " + id,
                     "https://nedrug.mfds.go.kr/pbp/CCBBB01/getItemDetail?itemSeq=" + id, id == 33 ? "Z" : "AB");
         }
+        db.update("UPDATE drug_products SET pill_image_url='https://nedrug.mfds.go.kr/pbp/cmn/itemImageDownload/reference22' WHERE id=22");
         owner = login();
         room = create(owner);
         var out = new ByteArrayOutputStream();
@@ -154,13 +158,15 @@ class PhotoConversationTests {
         send(room, owner, file).andExpect(status().isAccepted()).andExpect(jsonPath("$.jobId").value(1));
         await().atMost(Duration.ofSeconds(6)).untilAsserted(() ->
                 assertThat(stream.getContentAsString(StandardCharsets.UTF_8)).contains("event:delta","event:result",
-                        "event:done","\"jobId\":1","\"productId\":22","\"matchedClues\"","\"sources\""));
+                        "event:done","reference22","허가 효능 22","\"jobId\":1","\"productId\":22","\"matchedClues\"","\"sources\""));
         verify(reader, times(1)).extract(any());
         var detail = mvc.perform(get(room).cookie(owner)).andExpect(jsonPath("$.results.length()").value(2))
                 .andExpect(jsonPath("$.results[1].name").value("품목22"))
+                .andExpect(jsonPath("$.results[1].pillImageUrl").value("https://nedrug.mfds.go.kr/pbp/cmn/itemImageDownload/reference22"))
                 .andExpect(jsonPath("$.results[1].matchedClues[0].value").value("AB"))
                 .andExpect(jsonPath("$.results[1].sources[0].name").isString())
                 .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
+        assertThat(detail).containsSubsequence("품목11", "효능 자료를 찾지 못했어요", "품목22", "허가 효능 22");
         assertThat(detail).doesNotContain("storageKey","fileId","signature=", "consultation/");
         send(room,owner,ask("select",22L)).andExpect(status().isAccepted());
         waitForMessages(4);

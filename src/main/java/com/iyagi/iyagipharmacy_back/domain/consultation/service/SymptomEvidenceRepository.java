@@ -21,6 +21,20 @@ class SymptomEvidenceRepository {
 
     record Document(String name, String content, String sourceName, String sourceUrl) {}
 
+    Map<Long, Document> photoEffects(List<Long> ids) {
+        var effects = new HashMap<Long, Document>();
+        if (ids.isEmpty()) return effects;
+        new NamedParameterJdbcTemplate(jdbc).query("""
+                SELECT product_id, product_name, content, source_name, source_url
+                FROM drug_evidence_documents
+                WHERE product_id IN (:ids) AND field_name = 'effects' AND content IS NOT NULL
+                """, Map.of("ids", ids), rs -> {
+            effects.putIfAbsent(rs.getLong("product_id"), new Document(rs.getString("product_name"),
+                    rs.getString("content"), rs.getString("source_name"), rs.getString("source_url")));
+        });
+        return effects;
+    }
+
     Optional<Document> findDocument(long productId, String field) {
         return findDocument(productId, field, true);
     }

@@ -293,4 +293,41 @@ class SymptomConsultationTests {
                 .doesNotContain("용법용량", "추가 정보", "수치", "<table", "LLM").hasSizeLessThan(500);
         verify(model).summarize(anyString(), anyList());
     }
+
+    @Test
+    void findsDrowsinessInWarningsWithoutQuotingUnrelatedLines() {
+        var selected = new PhotoSelection.Selected(22L, "시험품목", 7L);
+        var ref = new SymptomModel.Reference(7L, 1, SymptomModel.Field.adverseEffects);
+        when(model.plan(anyString(), anyList())).thenReturn(new SymptomModel.Plan(SymptomModel.Route.FOLLOW_UP, List.of(), ref));
+        when(evidence.findSelectedDocument(22L, "precautions")).thenReturn(java.util.Optional.of(
+                new SymptomEvidenceRepository.Document("시험품목", "관련 없는 내용\n졸음 관련 주의 문장", "식약처", "url")));
+        assertThat(symptoms.answerSelected("이거 졸려?", selected).chunks().getFirst())
+                .contains("졸음 관련 주의 문장", "url").doesNotContain("관련 없는 내용");
+        assertThat(symptoms.answerSelected("술 마셔도 돼?", selected).chunks().getFirst())
+                .contains("음주 관련 내용을 확인하지 못했어요").doesNotContain("졸음 관련 주의 문장");
+    }
+
+    @Test
+    void checksUrgencyBeforeAskingForDoseHistory() {
+        var selected = new PhotoSelection.Selected(22L, "시험품목", 7L);
+        when(model.plan(anyString(), anyList())).thenReturn(new SymptomModel.Plan(SymptomModel.Route.CLARIFY, List.of(), null),
+                new SymptomModel.Plan(SymptomModel.Route.URGENT, List.of(), null));
+        assertThat(symptoms.answerSelected("아까 먹었는데 또 먹어도 돼?", selected).chunks().getFirst()).contains("시각과 양");
+        assertThat(symptoms.answerSelected("숨이 안 쉬어져 또 먹어?", selected).chunks().getFirst()).contains("응급");
+        verifyNoInteractions(evidence);
+    }
+
+    @Test
+    void comparesOnlyTwoDifferentCandidatesFromTheSameList() {
+        var history = List.of(new ConversationTurn(6, "ASSISTANT", "후보 목록", List.of(
+                new ConversationTurn.Candidate(83L, "가"), new ConversationTurn.Candidate(19L, "나"))));
+        String ask = "둘 중 뭐가 나아?";
+        when(model.plan(ask, history)).thenReturn(new SymptomModel.Plan(SymptomModel.Route.FOLLOW_UP, List.of(),
+                new SymptomModel.Reference(6L, 1, SymptomModel.Field.effects, 2)));
+        when(evidence.findDocument(83, "effects")).thenReturn(java.util.Optional.of(
+                new SymptomEvidenceRepository.Document("가", "가 효능", "식약처", "url-a")));
+        when(evidence.findDocument(19, "effects")).thenReturn(java.util.Optional.of(
+                new SymptomEvidenceRepository.Document("나", "나 효능", "식약처", "url-b")));
+        assertThat(symptoms.answer(ask, history).chunks().getFirst()).contains("가 효능", "나 효능", "url-a", "url-b");
+    }
 }

@@ -62,7 +62,11 @@ public class InteractionService {
                 var reasons = new LinkedHashSet<String>();
                 do {
                     String reason = rs.getString("reason");
-                    if (reason == null || reason.isBlank()) return InteractionResult.undetermined();
+                    if (reason == null || reason.isBlank()) {
+                        return new InteractionResult(Result.UNDETERMINED,
+                                "두 품목에 병용금기 기록이 있지만 사유가 누락되어 적용 조건을 확인할 수 없습니다. 복용 전 약사에게 확인해 주세요.",
+                                List.of(source), date);
+                    }
                     reasons.add(reason);
                 } while (rs.next());
                 return new InteractionResult(Result.RULE_MATCHED, String.join("\n", reasons), List.of(source), date);

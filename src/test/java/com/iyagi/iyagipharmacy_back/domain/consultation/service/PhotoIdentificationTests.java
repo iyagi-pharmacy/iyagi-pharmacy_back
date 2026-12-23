@@ -39,7 +39,7 @@ class PhotoIdentificationTests {
         db.execute("""
                 CREATE TABLE drug_products(id BIGINT PRIMARY KEY, item_code VARCHAR(64), name VARCHAR(768),
                     category VARCHAR(32), manufacturer VARCHAR(255), strength VARCHAR(120), source_url VARCHAR(2048),
-                    imprint_front VARCHAR(120), imprint_back VARCHAR(120))
+                    imprint_front VARCHAR(120), imprint_back VARCHAR(120), pill_image_url VARCHAR(2048))
                 """);
         db.execute(Files.readString(Path.of("docs/sql/045-pill-identification.sql")));
         insert(1, "예시정50밀리그램", "AB", "01", "하양");
@@ -71,13 +71,13 @@ class PhotoIdentificationTests {
     }
 
     @Test
-    void ranksLocalPillCluesSeparatelyAndKeepsOnlyFiveOfficialExamples() throws Exception {
+    void ranksLocalPillCluesSeparatelyAndKeepsOnlyThreeOfficialExamples() throws Exception {
         for (int i = 4; i < 12; i++) insert(i, "예시" + i, "P" + i, "A", "분홍");
         db.update("UPDATE drug_products SET pill_shape='장방형' WHERE id>=4");
         db.update("UPDATE drug_products SET imprint_back=NULL WHERE id=11");
         var pink = new Item(null, null, "장방형", List.of("분홍"), null, null, null, null, null);
         var result = identify(Kind.PILL, pink, pink);
-        assertThat(result.cards()).hasSize(5);
+        assertThat(result.cards()).hasSize(3);
         assertThat(result.cards().getFirst().productId()).isEqualTo(11L);
         assertThat(result.cards()).allSatisfy(card -> assertThat(card.matchedClues())
                 .contains(new Clue("SIMILAR", "외형 유사 후보"), new Clue("COLOR", "분홍")));
@@ -254,5 +254,87 @@ class PhotoIdentificationTests {
         var adapter = new PhotoReader(ChatClient.builder(model).build(), redactor);
         var result = new PhotoIdentification(files, adapter, new PhotoEvidenceRepository(db)).identify(7,81);
         assertThat(result.cards()).extracting(Candidate::productId).containsExactly(2L);
+    }
+
+    @Test
+    void handlesDividerTextAndRequiresStrongEvidenceForOneDifferentFeature() {
+        insert(4, "분할정", "AB분할선C", null, "하양");
+        db.update("UPDATE drug_products SET pill_image_url='https://untrusted.test/a' WHERE id=4");
+        var exact = identify(Kind.PILL, pill("ABC", "하양")).cards().getFirst();
+        assertThat(exact.productId()).isEqualTo(4L);
+        assertThat(exact.pillImageUrl()).isNull();
+        var near = identify(Kind.PILL, pill("ABC", "분홍")).cards().getFirst();
+        assertThat(near.matchedClues()).contains(new Clue("DIFFERENCE", "색상 확인 필요"),
+                new Clue("SIMILAR", "유사 후보")).doesNotContain(new Clue("COLOR", "분홍"));
+        assertThat(identify(Kind.PILL, pill("AB", "분홍")).cards()).isEmpty();
+    }
+
+    @Test
+    void reranksWithComparableImagesOnlyAndCapsPackageCards() {
+        for (int i=4; i<=5; i++) insert(i, "예시정" + i, "AB", "P" + i, "하양");
+        db.update("UPDATE drug_products SET pill_image_url=CONCAT('https://nedrug.mfds.go.kr/pbp/cmn/itemImageDownload/', id)");
+        var matches = identify(Kind.PILL, pill("AB", "하양")).cards();
+        assertThat(matches).hasSize(3);
+        assertThat(identify(Kind.PACKAGE, label("예시정",null,null)).cards()).hasSize(3);
+        assertThat(PillSimilarity.rank(matches, java.util.Map.of("4", .95))).isEqualTo(matches);
+        assertThat(PillSimilarity.rank(matches, java.util.Map.of("1", .7, "2", .5, "4", .95)))
+                .extracting(Candidate::productId).containsExactly(4L, 1L, 2L);
+    }
+
+    @Test
+    void optionalVisionReviewReceivesOnlyReconstructedImageAndCannotChangeTheMark() {
+        var redactor = mock(PhotoRedactor.class);
+        var local = pill("AB", "하양");
+        byte[] png = {7, 8, 9};
+        when(redactor.sanitize(image)).thenReturn(new PhotoRedactor.Sanitized(
+                png, List.of(), List.of(local), List.of("LOCAL_VECTOR")));
+        var model = mock(ChatModel.class);
+        when(model.getOptions()).thenReturn(ChatOptions.builder().build());
+        when(model.call(any(Prompt.class))).thenAnswer(invocation -> {
+            Prompt prompt = invocation.getArgument(0);
+            assertThat(prompt.getUserMessage().getMedia().getFirst().getDataAsByteArray()).containsExactly(png);
+            assertThat(prompt.getUserMessage().getText()).doesNotContain("LOCAL_VECTOR");
+            return new ChatResponse(List.of(new Generation(new AssistantMessage("{\"shape\":\"타원형\"}"))));
+        }).thenThrow(new IllegalStateException());
+        var adapter = new PhotoReader(ChatClient.builder(model).build(), redactor);
+        var reviewed = adapter.extract(image).items().getFirst();
+        assertThat(reviewed.shape()).isEqualTo("타원형");
+        assertThat(reviewed.imprintFront()).isEqualTo("AB");
+        assertThat(adapter.extract(image).items()).containsExactly(local);
+    }
+
+    @Test
+    void visionReadingIsScopedToItsOwnPillAndCheckedAgainstOfficialClues() {
+        var redactor = mock(PhotoRedactor.class);
+        byte[] glyphs = {7, 8, 9};
+        when(redactor.sanitize(image)).thenReturn(new PhotoRedactor.Sanitized(glyphs, List.of(),
+                List.of(pill("CD", "노랑"), pill(null, "하양")), List.of(), List.of(2)));
+        var model = mock(ChatModel.class);
+        when(model.getOptions()).thenReturn(ChatOptions.builder().build());
+        when(model.call(any(Prompt.class))).thenAnswer(invocation -> {
+            Prompt prompt = invocation.getArgument(0);
+            assertThat(prompt.getUserMessage().getMedia().getFirst().getDataAsByteArray()).containsExactly(glyphs);
+            return new ChatResponse(List.of(new Generation(new AssistantMessage("{\"marks\":[\"02\"]}"))));
+        }).thenThrow(new IllegalStateException());
+        var adapter = new PhotoReader(ChatClient.builder(model).build(), redactor);
+        var subject = new PhotoIdentification(files, adapter, new PhotoEvidenceRepository(db));
+        var result = subject.identify(7, 81);
+        assertThat(result.cards()).extracting(Candidate::productId).containsExactly(3L, 2L);
+        assertThat(result.cards().getLast().matchedClues()).contains(new Clue("PILL","낱알 2"),
+                new Clue("OCR_VARIANT","공식 각인 02과 대조 필요"));
+        assertThat(adapter.extract(image).visionMarks()).isEmpty();
+    }
+
+    @Test
+    void imageCanRecoverAnEligibleCandidateBeyondTheFirstTen() {
+        for (long id = 4; id < 40; id++) insert(id, "예시" + id, "AA" + id, null, "하양");
+        db.update("UPDATE drug_products SET pill_image_url=CONCAT('https://nedrug.mfds.go.kr/pbp/cmn/itemImageDownload/',id)");
+        var all = new PhotoEvidenceRepository(db).similar(pill(null, "하양"));
+        assertThat(all).hasSizeGreaterThan(10);
+        assertThat(PillSimilarity.rank(all, null)).isEmpty();
+        var scores = new java.util.HashMap<String, Double>();
+        for (int i=4; i<=12; i++) scores.put(Integer.toString(i), .3);
+        scores.put("39", .9);
+        assertThat(PillSimilarity.rank(all, scores).getFirst().productId()).isEqualTo(39);
     }
 }

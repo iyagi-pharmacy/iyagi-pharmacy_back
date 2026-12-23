@@ -97,11 +97,53 @@ final class DrugSummary {
         return List.copyOf(choices);
     }
 
+    static String effectPreview(SymptomEvidenceRepository.Document doc) {
+        var summary = new DrugSummary();
+        summary.add(Field.effects, doc, false, true);
+        return summary.sections.get(Field.effects).stream().findFirst()
+                .orElse("효능을 짧게 정리하기 어려워요. 품목을 선택해 자세히 확인해 주세요.");
+    }
+
+    enum Concern {
+        ALCOHOL("음주", "음주|알코올|알콜|술을|술과|술한잔|술마|맥주|소주|와인", "음주|알코올|알콜|술을|술과|술은|술이"),
+        DRIVING("운전", "운전|차몰", "운전|기계조작"),
+        DROWSINESS("졸음", "졸리|졸려|졸릴|졸림|졸음|잠와|잠이와|잠오", "졸리|졸려|졸릴|졸림|졸음|기면|졸린");
+
+        final String label;
+        final Pattern question;
+        final Pattern evidence;
+
+        Concern(String label, String question, String evidence) {
+            this.label = label;
+            this.question = Pattern.compile(question);
+            this.evidence = Pattern.compile(evidence);
+        }
+
+        static Concern from(String question) {
+            String compact = question.replaceAll("\\s+", "");
+            for (var concern : values()) {
+                if (concern.question.matcher(compact).find()) return concern;
+            }
+            return null;
+        }
+    }
+
     String render(String name, String question, SymptomModel model, boolean overview) {
+        var concern = overview ? null : Concern.from(question);
+        if (concern != null) {
+            var matches = excerpts().stream().map(SymptomModel.Excerpt::text)
+                    .filter(line -> concern.evidence.matcher(line.replaceAll("\\s+", "")).find())
+                    .distinct().limit(3).toList();
+            if (matches.isEmpty()) return name + " 설명에서 " + concern.label
+                    + " 관련 내용을 확인하지 못했어요. 괜찮다고 단정할 수 없으니 약사에게 확인해 주세요.";
+            return name + " 설명에 " + concern.label + " 관련 내용이 있어요.\n"
+                    + String.join("\n", matches) + "\n출처: " + source.sourceName() + " " + source.sourceUrl();
+        }
         if (source == null) return name + "\n해당 품목에서 요청하신 항목의 공식 자료를 찾지 못했어요.";
         var choices = excerpts();
         List<Integer> picks = List.of();
-        boolean fallback = choices.size() <= 1;
+        boolean fallback = choices.size() <= 1
+                || (overview && sections.values().stream().allMatch(lines -> lines.size() <= 1));
         if (!fallback) {
             try {
                 picks = List.copyOf(model.summarize(question, choices).numbers());
@@ -111,6 +153,7 @@ final class DrugSummary {
             }
         }
         var text = new StringBuilder(name);
+        if (overview) text.append("의 쓰임새와 복용 전에 살펴볼 점을 정리했어요.");
         var fields = overview ? List.of(Field.effects, Field.directions, Field.adverseEffects, Field.precautions)
                 : List.copyOf(sections.keySet());
         for (Field field : fields) {
@@ -144,10 +187,10 @@ final class DrugSummary {
             } else if (field == Field.directions) {
                 text.append("복용량과 횟수를 함께 확인할 수 없어요. 복용 전 약사에게 확인해 주세요.");
             } else {
-                text.append("조건을 포함해 안내할 수 있는 문장을 찾지 못했어요.");
+                text.append("이 질문에 답할 만한 설명을 찾지 못했어요. 어떤 상황에서 쓰려는지 알려주시겠어요?");
             }
         }
-        return text.append("\n\n공식 자료의 일부를 발췌했어요. 전체 조건은 원문을 확인해 주세요.")
+        return text.append("\n\n약 설명에서 관련 부분을 뽑았어요.")
                 .append("\n출처: ").append(source.sourceName()).append(" ").append(source.sourceUrl()).toString();
     }
 }

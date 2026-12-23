@@ -4,17 +4,20 @@ import com.iyagi.iyagipharmacy_back.domain.consultation.dto.ConsultationCard;
 import com.iyagi.iyagipharmacy_back.domain.consultation.dto.ConsultationMessageRequest;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.function.Function;
 import org.springframework.stereotype.Service;
 
 @Service
 public class SymptomConsultation {
     private static final String URGENT_NOTICE = "응급 평가가 필요할 수 있어요. 즉시 가까운 응급실이나 지역 응급서비스에 도움을 요청하세요.";
-    private static final String NO_EVIDENCE = "입력한 증상에 맞는 공식 효능 근거를 충분히 찾지 못했어요. 약사와 상담해 주세요.";
+    private static final String NO_EVIDENCE = "지금 말씀만으로는 맞는 약을 고르기 어려워요. 어디가 어떻게 불편한지, 언제부터 그랬는지 조금 더 알려주시겠어요?";
     public record Reply(List<String> chunks, List<ConsultationCard> cards) {
         public static Reply text(String text) {
             return new Reply(List.of(text), List.of());
@@ -33,57 +36,93 @@ public class SymptomConsultation {
         var context = history.stream().filter(turn -> !("ASSISTANT".equals(turn.role())
                 && URGENT_NOTICE.equals(turn.text().strip()))).toList();
         var plan = model.plan(question, context);
+        if (plan.route() != SymptomModel.Route.URGENT && repeatDose(question)) return doseQuestion();
         return switch (plan.route()) {
             case URGENT -> urgent();
             case CLARIFY -> Reply.text("가장 불편한 증상은 무엇인가요? 언제 시작됐고 어느 정도로 불편한지 알려주세요.");
             case SEARCH -> search(question, plan, context);
-            case FOLLOW_UP -> followUp(plan.reference(), history);
+            case FOLLOW_UP -> followUp(question, plan.reference(), history);
         };
+    }
+
+    List<String> photoDescriptions(PhotoIdentification.Result result) {
+        if (result.cards().isEmpty()) return List.of(result.message());
+        var chunks = new ArrayList<String>();
+        chunks.add(result.message());
+        Map<Long, SymptomEvidenceRepository.Document> effects;
+        try {
+            effects = repository.photoEffects(result.cards().stream().map(PhotoIdentification.Candidate::productId).toList());
+        } catch (org.springframework.dao.DataAccessException unavailable) {
+            // 효능 조회 장애가 있어도 사진 판독 결과와 재촬영 안내는 유지한다.
+            chunks.add("\n지금은 후보별 효능을 불러오지 못했어요. 잠시 후 품목을 선택해 다시 확인해 주세요.");
+            return chunks;
+        }
+        chunks.add("\n\n후보별로 어떤 때 쓰는 약인지 살펴볼게요.");
+        int index = 0;
+        for (var candidate : result.cards()) {
+            var doc = effects.get(candidate.productId());
+            String effect = doc == null ? "이 품목의 효능 자료를 찾지 못했어요." : DrugSummary.effectPreview(doc);
+            chunks.add("\n\n" + (++index) + ". " + candidate.name() + "\n" + effect);
+        }
+        chunks.add("\n\n포장이나 각인과 일치하는 후보를 선택하면 복용법과 주의사항도 알려드릴게요.");
+        return chunks;
+    }
+
+    private boolean repeatDose(String question) {
+        return question.replaceAll("\\s+", "").matches(".*(또|다시|한번더|하나더|한알더|추가로)(먹|복용|마셔|써).*");
+    }
+
+    private Reply doseQuestion() {
+        return Reply.text("지금 한 번 더 복용해도 되는지는 아직 판단하기 어려워요. 약 이름과 함량, 마지막으로 먹은 시각과 양, 오늘 총복용량을 알려주세요. 추가 복용 전에는 약사에게 확인해 주세요.");
     }
 
     Reply answerSelected(String question, PhotoSelection.Selected selected) {
         if (ConsultationMessageRequest.PRODUCT_OVERVIEW.equals(question)) {
-            return selectedAnswer(selected, question, null);
+            return productAnswer(selected.productId(), selected.name(), question, null, true);
         }
         // 모델은 질문의 의도와 공식 문서 항목만 선택한다. 조회하는 품목은 접수 시 검증된 ID로 고정한다.
         var candidate = new ConversationTurn.Candidate(selected.productId(), selected.name());
         var turn = new ConversationTurn(selected.resultMessageId(), "ASSISTANT", "사용자가 선택한 품목", List.of(candidate));
         var plan = model.plan(question, List.of(turn));
         if (plan.route() == SymptomModel.Route.URGENT) return urgent();
+        if (repeatDose(question)) return doseQuestion();
         if (plan.route() != SymptomModel.Route.FOLLOW_UP || plan.reference() == null
                 || plan.reference().field() == null) {
             return Reply.text("선택한 품목의 효능, 용법, 주의사항, 부작용, 상호작용 중 어떤 정보가 궁금하신가요?");
         }
-        return selectedAnswer(selected, question, plan.reference().field());
+        return productAnswer(selected.productId(), selected.name(), question, plan.reference().field(), true);
     }
 
-    private Reply selectedAnswer(PhotoSelection.Selected selected, String question, SymptomModel.Field requested) {
+    private Reply productAnswer(long id, String name, String question, SymptomModel.Field requested, boolean photo) {
         var summary = new DrugSummary();
         var fields = requested == null ? List.of(SymptomModel.Field.effects, SymptomModel.Field.directions,
                 SymptomModel.Field.adverseEffects, SymptomModel.Field.precautions) : List.of(requested);
+        boolean focused = requested != null && DrugSummary.Concern.from(question) != null;
+        if (focused) fields = List.of(SymptomModel.Field.precautions, SymptomModel.Field.adverseEffects,
+                SymptomModel.Field.interactions);
+        var documents = new HashMap<String, Optional<SymptomEvidenceRepository.Document>>();
+        Function<String, Optional<SymptomEvidenceRepository.Document>> lookup = key ->
+                documents.computeIfAbsent(key, k -> photo ? repository.findSelectedDocument(id, k)
+                        : repository.findDocument(id, k));
         for (var field : fields) {
-            var document = repository.findSelectedDocument(selected.productId(), field.name());
+            var document = lookup.apply(field.name());
             if (document.isPresent()) {
+                name = document.get().name();
                 summary.add(field, document.get(), false, requested == null);
             } else if (field == SymptomModel.Field.adverseEffects || field == SymptomModel.Field.interactions) {
                 // 허가 자료에는 별도 항목 없이 사용상의 주의사항 안에만 해당 절이 있는 품목도 있다.
-                repository.findSelectedDocument(selected.productId(), "precautions")
+                lookup.apply("precautions")
                         .ifPresent(doc -> summary.add(field, doc, true, requested == null));
             }
         }
-        return Reply.text(summary.render(selected.name(), question, model, requested == null));
+        return Reply.text(summary.render(name, question, model, requested == null));
     }
 
     private Reply urgent() {
         return Reply.text(URGENT_NOTICE);
     }
 
-    private Reply officialAnswer(java.util.Optional<SymptomEvidenceRepository.Document> document) {
-        return document.map(doc -> Reply.text(doc.name() + "\n" + DrugSummary.clean(doc.content()) + "\n출처: " + doc.sourceName() + " " + doc.sourceUrl()))
-                .orElseGet(() -> Reply.text("해당 품목에서 요청하신 항목의 공식 자료를 찾지 못했어요."));
-    }
-
-    private Reply followUp(SymptomModel.Reference ref, List<ConversationTurn> history) {
+    private Reply followUp(String question, SymptomModel.Reference ref, List<ConversationTurn> history) {
         var clarify = Reply.text("어느 후보의 어떤 정보가 궁금하신가요? 후보 번호나 품목명과 확인할 항목을 알려주세요.");
         if (ref == null || ref.messageId() == null || ref.position() == null || ref.field() == null) {
             return clarify;
@@ -100,9 +139,26 @@ public class SymptomConsultation {
                 return Reply.text("이전 카드에 품목 식별자가 없어 공식 정보를 확인하기 어려워요. 품목을 다시 검색해 주세요.");
             }
             // 카드 스냅샷은 참조 대상을 고르는 데만 사용하고, 답변은 현재 공식 문서로 구성한다.
-            return officialAnswer(repository.findDocument(productId, ref.field().name()));
+            if (ref.compareWith() != null) {
+                int other = ref.compareWith();
+                if (other < 1 || other > turn.candidates().size() || other == ref.position()
+                        || ref.field() != SymptomModel.Field.effects) return clarify;
+                var otherId = turn.candidates().get(other - 1).productId();
+                if (otherId == null || otherId.equals(productId)) return clarify;
+                var a = repository.findDocument(productId, "effects");
+                var b = repository.findDocument(otherId, "effects");
+                if (a.isEmpty() || b.isEmpty()) return Reply.text("두 약의 효능 자료가 모두 있어야 비교할 수 있어요.");
+                return Reply.text("어느 쪽이 더 나은지는 가장 불편한 증상에 따라 달라요.\n\n"
+                        + comparison(a.get()) + "\n\n" + comparison(b.get())
+                        + "\n\n지금 가장 줄이고 싶은 증상은 무엇인가요?");
+            }
+            return productAnswer(productId, turn.candidates().get(ref.position() - 1).title(), question, ref.field(), false);
         }
         return clarify;
+    }
+
+    private String comparison(SymptomEvidenceRepository.Document doc) {
+        return doc.name() + "\n" + DrugSummary.effectPreview(doc) + "\n출처: " + doc.sourceName() + " " + doc.sourceUrl();
     }
 
     private Reply search(String question, SymptomModel.Plan plan, List<ConversationTurn> history) {
@@ -166,6 +222,7 @@ public class SymptomConsultation {
 
         var cards = new ArrayList<ConsultationCard>();
         var chunks = new ArrayList<String>();
+        boolean brief = question.replaceAll("\\s+", "").matches(".*(결론만|간단히|짧게|한개만|하나만|딱하나|뭐먹으라고).*");
         var matches = model.select(question, passages, history, plan).matches();
         var seen = new HashSet<SymptomEvidenceRepository.Formula>();
         for (var match : matches) {
@@ -183,12 +240,18 @@ public class SymptomConsultation {
             var formula = formulas.get(card.productId());
             if (formula != null && !seen.add(formula)) continue;
             cards.add(card);
-            // 인용 일부만 잘라 부정이나 적용 조건이 사라지지 않도록 실제 안내는 공식 전문을 사용한다.
-            String effects = card.description().length() <= 1400 ? card.description() : "공식 효능 전문은 품목 카드에서 확인해 주세요.";
+            // 짧은 효능은 조건까지 그대로 보여 주고, 긴 전문은 카드에 남긴다.
+            String effects = card.description().length() <= 180 ? card.description() : "";
             var supported = plan.terms().stream()
                     .filter(term -> match.quote().replace(" ", "").contains(term.replace(" ", ""))).toList();
             String reason = supported.isEmpty() ? "" : " (효능에 명시된 증상: " + String.join(", ", supported) + ")";
-            chunks.add("\n" + cards.size() + ". " + card.title() + reason + " — " + effects);
+            if (cards.size() == 1) {
+                String focus = supported.isEmpty() ? "말씀하신 증상" : String.join("·", supported);
+                chunks.add(focus + " 때문에 불편하시다면 이 약부터 살펴보세요.");
+            }
+            if (!brief || cards.size() == 1) {
+                chunks.add("\n" + cards.size() + ". " + card.title() + reason + (effects.isEmpty() ? "" : " — " + effects));
+            }
             if (cards.size() == 5) {
                 break;
             }
@@ -196,8 +259,8 @@ public class SymptomConsultation {
         if (cards.isEmpty()) {
             return Reply.text(NO_EVIDENCE);
         }
-        if (cards.size() > 1) chunks.add("\n각 후보는 따로 선택할 수 있는 대안이에요.");
-        chunks.add(0, "식약처 공식 효능에서 증상과 관련된 일반의약품 후보를 찾았어요. 복용 전 약사에게 성분 중복과 주의사항을 확인해 주세요.");
+        if (cards.size() > 1) chunks.add("\n각각 따로 고려할 수 있는 후보예요. 임의로 함께 복용하지 마세요.");
+        chunks.add("\n복용 전에는 평소 먹는 약과 성분이 겹치지 않는지, 주의할 점이 있는지 약사에게 확인해 주세요.");
         return new Reply(chunks, cards);
     }
 }

@@ -29,6 +29,37 @@ class InteractionAnswerTests {
     private final InteractionAnswer answer = new InteractionAnswer(List.of(first, second), result);
 
     @Test
+    void comparesBothLabelsWithoutPromotingLabelMentionsToDurRules() {
+        var other = new Ingredient("M2", "성분나", java.math.BigDecimal.TEN, "mg", "1정", "url");
+        var a = new Product(11, "제품가", "회사", "url", List.of(shared), List.of(
+                new Excerpt(1, Field.interactions, "성분나와 함께 복용 시 주의하세요."),
+                new Excerpt(2, Field.precautions, "다른성분나와 병용 시 주의"),
+                new Excerpt(3, Field.interactions, "성분나와 2시간 간격으로 복용"),
+                new Excerpt(4, Field.effects, "성분나와 함께 사용")));
+        var b = new Product(22, "제품나", "회사", "url", List.of(other), List.of(
+                new Excerpt(1, Field.precautions, "성분가 병용 시 주의"),
+                new Excerpt(2, Field.precautions, "성분가 유도체 설명")));
+        var subject = new InteractionAnswer(List.of(a, b), result);
+        assertThat(subject.review().sharedIngredients()).isEmpty();
+        assertThat(subject.review().drugs().getFirst().notices()).containsExactly("성분나와 함께 복용 시 주의하세요.");
+        assertThat(subject.review().drugs().getLast().notices()).containsExactly("성분가 병용 시 주의");
+        assertThat(subject.render(null)).contains("제품가", "성분나 10mg", "허가사항", "안전하다는 뜻은 아닙니다")
+                .doesNotContain("병용금기 조합으로 확인", "2시간");
+    }
+
+    @Test
+    void highlightsOnlyEqualCodesAndKeepsMissingEvidenceDistinct() {
+        assertThat(answer.review().sharedIngredients()).containsExactly("성분가");
+        assertThat(answer.review().drugs().getFirst().notices()).isEmpty();
+        assertThat(answer.render(null)).startsWith("두 약의 공통 주성분").contains("함량 미확인");
+        var missing = new Product(33, "제품다", "회사", "url", List.of(), List.of());
+        var subject = new InteractionAnswer(List.of(first, missing), result);
+        assertThat(subject.render(null)).contains("주성분 자료 미확인").doesNotContain("같은 공식 성분 코드는 없어요");
+        assertThat(subject.render(new InteractionPlan(InteractionTopic.INTERVAL, List.of())))
+                .contains("간격을 정할 수 없어요").doesNotContain("시간마다");
+    }
+
+    @Test
     void prioritizesQuestionKeywordsAndRejectsAnAnswerForTheWrongPosition() {
         var excerpts = new java.util.ArrayList<Excerpt>();
         for (int i = 1; i <= 12; i++) excerpts.add(new Excerpt(i, Field.effects, "기타 효능 " + i));

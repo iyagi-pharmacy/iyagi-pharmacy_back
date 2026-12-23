@@ -318,6 +318,15 @@ class InteractionConversationTests {
         assertThat(history.at("/messages/1/text").asText()).contains("약1", second == 22 ? "약2" : "약3")
                 .doesNotContain("ID ", "11, " + second);
         var restored = history.at("/results/0");
+        if ("NO_RULE_FOUND".equals(expected)) {
+            assertThat(card.at("/review/drugs/0/ingredients/0").asText()).contains("성분가 0.5그램");
+            assertThat(card.at("/review/drugs/1/ingredients").size()).isZero();
+            assertThat(restored.required("review")).isEqualTo(card.required("review"));
+        }
+        if ("UNDETERMINED".equals(expected)) {
+            assertThat(card.required("reason").asText()).contains("사유가 누락");
+            assertThat(card.required("dataAsOf").asText()).isEqualTo("2026-12-22");
+        }
         for (String field : List.of("result", "reason", "sources", "dataAsOf")) {
             assertThat(card.required(field)).isEqualTo(data.required(field));
             assertThat(restored.required(field)).isEqualTo(data.required(field));
