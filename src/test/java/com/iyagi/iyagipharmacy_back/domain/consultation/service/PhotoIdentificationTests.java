@@ -105,6 +105,24 @@ class PhotoIdentificationTests {
     }
 
     @Test
+    void marksCorrectedOcrAsUncertainAndKeepsAllOtherClues() throws Exception {
+        insert(4, "예시정", "AB O", null, "하양");
+        var redactor = new PhotoRedactor("local", db, new tools.jackson.databind.json.JsonMapper());
+        var local = redactor.decode("""
+                {"pills":[{"shape":"원형","colors":["하양"],"imprintFront":"ABO","ocrVariant":true}]}
+                """.getBytes(java.nio.charset.StandardCharsets.UTF_8), true);
+        var result = identify(Kind.PILL, local.pills().getFirst());
+        assertThat(result.cards()).extracting(Candidate::productId).containsExactly(4L);
+        assertThat(result.cards().getFirst().matchedClues()).extracting(Clue::field)
+                .contains("OCR_VARIANT", "SIMILAR").doesNotContain("IMPRINT");
+        assertThat(result.message()).contains("확대 촬영");
+        db.update("UPDATE drug_products SET pill_color1='노랑' WHERE id=4");
+        assertThat(identify(Kind.PILL, local.pills().getFirst()).cards()).isEmpty();
+        assertThat(identify(Kind.PILL, pill("AB", "하양")).message()).contains("반대쪽");
+        assertThat(identify(Kind.PACKAGE, label("예시정", null, null)).message()).contains("숫자와 단위");
+    }
+
+    @Test
     void returnsOfficialCandidatesWithObservedCluesOnly() {
         var result = identify(Kind.PILL, pill("AB", "하양"));
         assertThat(result.status()).isEqualTo(Status.CANDIDATES);

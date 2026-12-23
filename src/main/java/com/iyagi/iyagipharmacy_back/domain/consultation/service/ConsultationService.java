@@ -2,7 +2,6 @@ package com.iyagi.iyagipharmacy_back.domain.consultation.service;
 
 import com.iyagi.iyagipharmacy_back.domain.consultation.dto.ConsultationCard;
 import com.iyagi.iyagipharmacy_back.domain.consultation.dto.ConsultationMessageRequest;
-import com.iyagi.iyagipharmacy_back.domain.drug.service.InteractionService;
 import com.iyagi.iyagipharmacy_back.domain.consultation.dto.ConsultationMessageResponse;
 import com.iyagi.iyagipharmacy_back.domain.consultation.dto.ConversationDetailResponse;
 import com.iyagi.iyagipharmacy_back.domain.consultation.dto.ConversationListResponse;
@@ -342,7 +341,7 @@ public class ConsultationService {
         );
 
         // 같은 방에서 전송을 재시도하면 새 작업을 발행하지 않고 최초 접수 결과를 돌려준다.
-        var ids = request.productIds() == null ? null : InteractionService.orderedIds(request.productIds());
+        var ids = InteractionConsultation.selection(request.productIds(), request.firstProductId());
         if (photo || interaction) {
             for (var entry : history) {
                 if (!"USER".equals(entry.get("role")) || !request.clientMessageId().equals(entry.get("clientMessageId"))) continue;

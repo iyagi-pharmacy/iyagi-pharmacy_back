@@ -49,8 +49,9 @@ class PhotoEvidenceRepository {
                 sql = "pill_identified=TRUE AND pill_shape=?";
                 args = new Object[]{item.shape().strip()};
             } else {
-                sql = "pill_identified=TRUE AND (imprint_front=? OR imprint_back=?)";
-                args = new Object[]{mark.strip(), mark.strip()};
+                sql = "pill_identified=TRUE AND (LOWER(REPLACE(imprint_front,' ',''))=?"
+                        + " OR LOWER(REPLACE(imprint_back,' ',''))=?)";
+                args = new Object[]{norm(mark), norm(mark)};
             }
         } else {
             // OCR 문자열에 포함된 %와 _를 와일드카드로 해석하지 않는다.

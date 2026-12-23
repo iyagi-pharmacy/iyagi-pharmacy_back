@@ -80,6 +80,19 @@ class SymptomConsultationMysqlTests {
         insertProduct(52, "일반의약품", "기침 원문", null);
         insertProduct(53, "일반의약품", "다른 효능", SOURCE + "53");
 
+        jdbc.execute("""
+                CREATE TABLE drug_product_ingredients(product_id BIGINT, ingredient_code VARCHAR(64),
+                    amount DECIMAL(36,16), unit VARCHAR(120), basis TEXT)
+                """);
+        jdbc.update("UPDATE drug_products SET dosage_form='정제' WHERE id IN (31,47,53)");
+        jdbc.update("""
+                INSERT INTO drug_product_ingredients VALUES (31,'A',5,'mg','1정'),(47,'A',10,'mg','1정'),
+                    (53,'A',5,'mg','1정'),(53,'B',NULL,NULL,NULL)
+                """);
+        var formulas = new SymptomEvidenceRepository(jdbc).formulas(List.of(31L, 47L, 53L));
+        assertThat(formulas).containsOnlyKeys(31L, 47L);
+        assertThat(formulas.get(31L)).isNotEqualTo(formulas.get(47L));
+
         var user = users.saveAndFlush(new User("ragtest", "rag@example.test", null, "검증회원", "검증계정",
                 LocalDate.of(1998, 6, 8), User.Gender.OTHER, "01000000000", "11140"));
         Cookie cookie = new Cookie(LoginController.COOKIE_NAME, sessions.loginLinkedMember(user.getId()).token());
@@ -93,8 +106,9 @@ class SymptomConsultationMysqlTests {
         String question = "기침이 나요.";
         when(model.plan(question, List.of())).thenReturn(new SymptomModel.Plan(SymptomModel.Route.SEARCH, List.of("기침"), null));
         // 검색 순위를 뒤집어야 두 번째 카드가 실제로 가리키는 PK는 31이 된다.
-        var passages = List.of(new SymptomModel.Passage(1, "기침 원문"), new SymptomModel.Passage(2, "기침 원문"));
-        when(model.select(question, passages, List.of())).thenReturn(new SymptomModel.Selection(List.of(
+        var passages = List.of(new SymptomModel.Passage(1, "기침 원문", null, 1), new SymptomModel.Passage(2, "기침 원문", null, 1));
+        when(model.select(question, passages, List.of(),
+                new SymptomModel.Plan(SymptomModel.Route.SEARCH, List.of("기침"), null))).thenReturn(new SymptomModel.Selection(List.of(
                 new SymptomModel.Match(2, "기침 원문"), new SymptomModel.Match(1, "기침 원문"))));
         long firstJob = send(url, cookie, question);
         JsonNode result = completedResult(stream, firstJob);
@@ -169,6 +183,10 @@ class SymptomConsultationMysqlTests {
                 String json = frame.lines().filter(line -> line.startsWith("data:")).findFirst().orElse("");
                 if (json.isEmpty()) continue;
                 JsonNode payload = mapper.readTree(json.substring(5));
+                if (event.equals("event:title")) {
+                    assertThat(payload.required("conversationId").asLong()).isPositive();
+                    continue;
+                }
                 if (payload.required("jobId").asLong() != jobId) continue;
                 events.add(event);
                 if (event.equals("event:result")) result = payload;

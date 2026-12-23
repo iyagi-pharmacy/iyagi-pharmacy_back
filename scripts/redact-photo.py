@@ -262,6 +262,10 @@ def appearance_clues(rgb, words, catalog, ocr):
         if not colors:
             continue
         mark = imprint(contour, words, catalog)
+        corrected = False
+        if not mark:
+            mark = corrected_mark(read_mark(contour, words), catalog)
+            corrected = bool(mark)
         if not mark:
             # 인식된 미등록 문자열을 지워서 유사 후보로 바꾸지 않는다.
             if len(colors) == 1 and any(len(box) == 4 and all(cv2.pointPolygonTest(contour, (float(a),float(b)), False) >= 0
@@ -277,11 +281,14 @@ def appearance_clues(rgb, words, catalog, ocr):
                 if abs(a+c-w) < .18*w and abs(b+d-h) < .18*h:
                     line = "-"
                     break
-        items.append(dict(shape=shape, colors=colors, imprintFront=mark, lineFront=line))
+        item = dict(shape=shape, colors=colors, imprintFront=mark, lineFront=line)
+        if corrected:
+            item["ocrVariant"] = True
+        items.append(item)
     return items
 
 
-def imprint(contour, words, catalog):
+def read_mark(contour, words):
     # OCR 상자 전체가 한 낱알 안에 들어와야 한다. 바깥의 눈금, 로고, 개인정보는 버린다.
     parts = []
     for box, text, score in words:
@@ -295,8 +302,28 @@ def imprint(contour, words, catalog):
         parts.append(normalize(text))
     if not 1 <= len(parts) <= 2:
         return None
-    mark = "".join(parts)
+    return "".join(parts)
+
+
+def imprint(contour, words, catalog):
+    mark = read_mark(contour, words)
     return mark if mark in catalog.marks else None
+
+
+def corrected_mark(mark, catalog):
+    # 사전에 있는 각인 한 개로만 복원될 때 그 공식 문자열만 로컬 검색에 사용한다.
+    if not mark or not re.fullmatch(r"[A-Z0-9]{3,8}", mark) or mark.isdigit() or mark in catalog.marks:
+        return None
+    variants = set()
+    for index, char in enumerate(mark):
+        for group in ("0O", "1IL", "5S", "8B", "2Z"):
+            if char not in group:
+                continue
+            for alternate in group.replace(char, ""):
+                candidate = mark[:index] + alternate + mark[index + 1:]
+                if candidate in catalog.marks and not candidate.isdigit():
+                    variants.add(candidate)
+    return next(iter(variants)) if len(variants) == 1 else None
 
 
 def pill_image(rgb, words, catalog):
@@ -455,7 +482,7 @@ def sanitize(data, catalog, ocr):
         return json.dumps(prefixes, ensure_ascii=False).encode("utf-8")
     if not labels:
         items = appearance_clues(rgb, words, catalog, ocr)
-        if items and (len(items) > 1 or not items[0]["imprintFront"] or
+        if items and (len(items) > 1 or items[0].get("ocrVariant") or not items[0]["imprintFront"] or
                       not any(imprint(c, words, catalog) for c in pill_regions(rgb))):
             return json.dumps({"pills": items}, ensure_ascii=False).encode("utf-8")
     clean = render_labels(labels) if labels else pill_image(rgb, words, catalog)
