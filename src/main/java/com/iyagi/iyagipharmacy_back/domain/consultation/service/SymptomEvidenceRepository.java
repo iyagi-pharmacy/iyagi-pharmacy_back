@@ -1,9 +1,14 @@
 package com.iyagi.iyagipharmacy_back.domain.consultation.service;
 
 import com.iyagi.iyagipharmacy_back.domain.consultation.dto.ConsultationCard;
+import java.math.BigDecimal;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Repository;
 
 @Repository
@@ -32,6 +37,31 @@ class SymptomEvidenceRepository {
                 WHERE product_id = ? AND field_name = ? AND (? = FALSE OR is_otc = 1)
                 """, (rs, row) -> new Document(rs.getString("product_name"), rs.getString("content"),
                 rs.getString("source_name"), rs.getString("source_url")), productId, field, otcOnly).stream().findFirst();
+    }
+
+    record Component(String code, BigDecimal amount, String unit, String basis) {}
+    record Formula(String form, List<Component> components) {}
+
+    // 성분 전체의 공식 분량과 기준량, 제형이 모두 확인될 때만 같은 조성으로 묶는다.
+    Map<Long, Formula> formulas(List<Long> ids) {
+        if (ids.isEmpty()) return Map.of();
+        Map<Long, Formula> result = new HashMap<>();
+        new NamedParameterJdbcTemplate(jdbc).query("""
+                SELECT p.id, p.dosage_form, i.ingredient_code, i.amount, i.unit, i.basis
+                FROM drug_products p JOIN drug_product_ingredients i ON i.product_id = p.id
+                WHERE p.id IN (:ids) AND NULLIF(TRIM(p.dosage_form), '') IS NOT NULL
+                ORDER BY p.id, i.ingredient_code
+                """, Map.of("ids", ids), rs -> {
+            long id = rs.getLong("id");
+            String form = rs.getString("dosage_form").strip();
+            result.computeIfAbsent(id, key -> new Formula(form, new ArrayList<>())).components()
+                    .add(new Component(rs.getString("ingredient_code"), rs.getBigDecimal("amount"),
+                            rs.getString("unit"), rs.getString("basis")));
+        });
+        result.values().removeIf(formula -> formula.components().stream().anyMatch(component ->
+                component.amount() == null || component.unit() == null || component.unit().isBlank()
+                        || component.basis() == null || component.basis().isBlank()));
+        return result;
     }
 
     List<ConsultationCard> findCandidates(String terms) {

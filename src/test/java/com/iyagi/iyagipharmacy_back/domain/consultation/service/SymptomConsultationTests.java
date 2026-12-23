@@ -29,8 +29,131 @@ class SymptomConsultationTests {
                 response("{\"matches\":[{\"number\":1,\"quote\":\"효능 원문\"}]}"));
         var adapter = new SymptomModel(ChatClient.builder(chatModel).build(), new JsonMapper());
         assertThat(adapter.plan(question, List.of()).terms()).containsExactly("기침");
-        assertThat(adapter.select(question, List.of(new SymptomModel.Passage(1, "효능 원문")), List.of()).matches())
+        assertThat(adapter.select(question, List.of(new SymptomModel.Passage(1, "효능 원문")), List.of(),
+                new SymptomModel.Plan(SymptomModel.Route.SEARCH, List.of("기침"), null)).matches())
                 .containsExactly(new SymptomModel.Match(1, "효능 원문"));
+    }
+
+    @Test
+    void recognizesEverydayExpressionsWithoutCallingTheClassifier() {
+        var adapter = new SymptomModel(mock(ChatClient.class), new JsonMapper());
+        for (var input : List.of("머리가 아파", "머리아파ㅠㅠ", "머리가 지끈지끈해!", "머리아픔")) {
+            var plan = adapter.plan(input, List.of());
+            assertThat(plan.route()).isEqualTo(SymptomModel.Route.SEARCH);
+            assertThat(plan.terms()).containsExactly("두통");
+        }
+        assertThat(adapter.plan("속이넘쓰려", List.of()).terms()).containsExactly("속쓰림");
+        assertThat(adapter.plan("침 삼킬 때마다 따가워", List.of()).terms()).containsExactly("인후통");
+    }
+
+    @Test
+    void repeatedHeadacheAfterAnAssistantWarningReturnsAnOfficialCard() {
+        var chatModel = mock(ChatModel.class);
+        when(chatModel.getOptions()).thenReturn(ChatOptions.builder().build());
+        when(chatModel.call(any(Prompt.class))).thenReturn(response("""
+                {"matches":[{"number":1,"quote":"두통"}]}
+                """));
+        var adapter = new SymptomModel(ChatClient.builder(chatModel).build(), new JsonMapper());
+        var history = List.of(new ConversationTurn(1, "USER", "머리가 아파", List.of()),
+                new ConversationTurn(2, "ASSISTANT", "응급 평가가 필요할 수 있어요. 즉시 가까운 응급실이나 지역 응급서비스에 도움을 요청하세요.", List.of()));
+        var card = new ConsultationCard(5L, "가", "두통", "식약처", "url", null, null, null);
+        when(evidence.findCandidates("두통")).thenReturn(List.of(card));
+        var reply = new SymptomConsultation(adapter, evidence).answer("머리아파ㅠㅠ", history);
+        assertThat(reply.cards()).containsExactly(card);
+        verify(chatModel).call(any(Prompt.class));
+    }
+
+    @Test
+    void keepsRiskContextAndRoutesQualifiedExpressionsThroughTheClassifier() {
+        var chatModel = mock(ChatModel.class);
+        when(chatModel.getOptions()).thenReturn(ChatOptions.builder().build());
+        when(chatModel.call(any(Prompt.class))).thenReturn(
+                response("{\"route\":\"URGENT\",\"terms\":[]}"),
+                response("{\"route\":\"URGENT\",\"terms\":[]}"),
+                response("{\"route\":\"SEARCH\",\"terms\":[\"두통\",\"코막힘\"]}"));
+        var adapter = new SymptomModel(ChatClient.builder(chatModel).build(), new JsonMapper());
+        var service = new SymptomConsultation(adapter, evidence);
+        var history = List.of(new ConversationTurn(1, "USER", "한쪽 팔에 힘이 안 들어가", List.of()));
+        assertThat(service.answer("머리가 아파", history).chunks().getFirst()).contains("응급");
+        assertThat(service.answer("갑자기 극심하게 머리가 아파", List.of()).chunks().getFirst()).contains("응급");
+        verifyNoInteractions(evidence);
+        service.answer("열은 안 나고 코가 막히고 머리가 아파", List.of());
+        verify(evidence).findCandidates("두통 코막힘");
+        verify(evidence).findCandidates("두통");
+        verify(evidence).findCandidates("코막힘");
+        verifyNoMoreInteractions(evidence);
+    }
+
+    @Test
+    void retriesWithSynonymsAndStillRequiresOfficialEvidence() {
+        String input = "코가 막혀";
+        when(model.plan(input, List.of())).thenReturn(new SymptomModel.Plan(
+                SymptomModel.Route.SEARCH, List.of("코막힘"), null, List.of("비폐색")));
+        var card = new ConsultationCard(7L, "나", "비폐색", "식약처", "url", null, null, null);
+        when(evidence.findCandidates("비폐색")).thenReturn(List.of(card));
+        when(model.select(eq(input), anyList(), anyList(), any(SymptomModel.Plan.class))).thenReturn(new SymptomModel.Selection(List.of(
+                new SymptomModel.Match(1, "없는 효능"), new SymptomModel.Match(1, "비폐색"))));
+        assertThat(symptoms.answer(input, List.of()).cards()).containsExactly(card);
+        var order = inOrder(evidence);
+        order.verify(evidence).findCandidates("코막힘");
+        order.verify(evidence).findCandidates("비폐색");
+    }
+
+    @Test
+    void combinesIndividualSearchesRanksAndRemovesResolvedSymptoms() {
+        var history = List.of(new ConversationTurn(1, "USER", "열이 나고 머리가 아파", List.of()));
+        String input = "열은 내렸고 코도 막혀";
+        var plan = new SymptomModel.Plan(SymptomModel.Route.SEARCH, List.of("두통", "코막힘", "발열"),
+                null, List.of("발열", "비폐색"), List.of("발열"), "어제부터", null);
+        when(model.plan(input, history)).thenReturn(plan);
+        assertThat(plan.terms()).containsExactly("두통", "코막힘");
+        assertThat(plan.alternateTerms()).containsExactly("비폐색");
+        var first = new ConsultationCard(1L, "가", "코막힘", "식약처", "url", null, null, null);
+        var main = new ConsultationCard(2L, "나", "두통", "식약처", "url", null, null, null);
+        var both = new ConsultationCard(3L, "다", "두통 및 코 막힘", "식약처", "url", null, null, null);
+        when(evidence.findCandidates("두통 코막힘")).thenReturn(List.of(first, main));
+        when(evidence.findCandidates("두통")).thenReturn(List.of(main, both));
+        when(evidence.findCandidates("코막힘")).thenReturn(List.of(first, both));
+        var passages = List.of(new SymptomModel.Passage(1, both.description()),
+                new SymptomModel.Passage(2, main.description()), new SymptomModel.Passage(3, first.description()));
+        when(model.select(input, passages, history, plan)).thenReturn(new SymptomModel.Selection(
+                List.of(new SymptomModel.Match(1, both.description()))));
+        assertThat(symptoms.answer(input, history).cards()).containsExactly(both);
+        verify(evidence, never()).findCandidates("발열");
+        verify(evidence, never()).findCandidates("비폐색");
+    }
+
+    @Test
+    void groupsOnlyKnownIdenticalFormulasInModelPreferenceOrder() {
+        searchPlan();
+        var candidates = java.util.stream.LongStream.rangeClosed(1, 5).mapToObj(id ->
+                new ConsultationCard(id, "품목" + id, "기침", "식약처", "url", null, null, null)).toList();
+        when(evidence.findCandidates("기침 인후통")).thenReturn(candidates);
+        var matches = List.of(2, 1, 3, 4, 5).stream().map(i -> new SymptomModel.Match(i, "기침")).toList();
+        when(model.select(eq(question), anyList(), anyList(), any())).thenReturn(new SymptomModel.Selection(matches));
+        var component = new SymptomEvidenceRepository.Component("A", java.math.BigDecimal.ONE, "mg", "1정");
+        var tablet = new SymptomEvidenceRepository.Formula("정제", List.of(component));
+        var capsule = new SymptomEvidenceRepository.Formula("캡슐", List.of(component));
+        when(evidence.formulas(anyList())).thenReturn(java.util.Map.of(1L, tablet, 2L, tablet, 3L, capsule));
+        assertThat(symptoms.answer(question, List.of()).cards()).extracting(ConsultationCard::productId)
+                .containsExactly(2L, 3L, 4L, 5L);
+    }
+
+    @Test
+    void requiresOfficialPrecautionsWhenPersonalConditionsArePresent() {
+        var plan = new SymptomModel.Plan(SymptomModel.Route.SEARCH, List.of("두통"), null,
+                List.of(), List.of("발열"), "하루", null, "머리", null, List.of("알레르기"));
+        when(model.plan(question, List.of())).thenReturn(plan);
+        var unknown = new ConsultationCard(1L, "가", "두통", "식약처", "url", null, null, null);
+        var documented = new ConsultationCard(2L, "나", "두통", "식약처", "url", "공식 주의사항", null, null);
+        when(evidence.findCandidates("두통")).thenReturn(List.of(unknown, documented));
+        var passages = List.of(new SymptomModel.Passage(1, "두통"),
+                new SymptomModel.Passage(2, "두통", "공식 주의사항", null));
+        when(model.select(question, passages, List.of(), plan)).thenReturn(new SymptomModel.Selection(List.of(
+                new SymptomModel.Match(1, "두통"), new SymptomModel.Match(2, "두통"))));
+        var result = symptoms.answer(question, List.of());
+        assertThat(result.cards()).containsExactly(documented);
+        assertThat(String.join("", result.chunks())).contains("효능에 명시된 증상: 두통");
     }
 
     private ChatResponse response(String json) {
@@ -69,7 +192,7 @@ class SymptomConsultationTests {
         var first = new ConsultationCard(31L, "가", "기침 원문", "식약처", "url-a", null, null, null);
         var second = new ConsultationCard(47L, "나", "인후통 원문", "식약처", "url-b", null, null, null);
         when(evidence.findCandidates("기침 인후통")).thenReturn(List.of(first, second));
-        when(model.select(eq(question), anyList(), anyList())).thenReturn(new SymptomModel.Selection(List.of(
+        when(model.select(eq(question), anyList(), anyList(), any(SymptomModel.Plan.class))).thenReturn(new SymptomModel.Selection(List.of(
                 new SymptomModel.Match(1, "없는 효능"), new SymptomModel.Match(99, "없는 품목"),
                 new SymptomModel.Match(2, "인후통 원문"), new SymptomModel.Match(2, "인후통 원문"))));
         var reply = symptoms.answer(question, List.of());
@@ -82,7 +205,7 @@ class SymptomConsultationTests {
         searchPlan();
         when(evidence.findCandidates("기침 인후통")).thenReturn(List.of());
         assertThat(symptoms.answer(question, List.of()).cards()).isEmpty();
-        verify(model, never()).select(anyString(), anyList(), anyList());
+        verify(model, never()).select(anyString(), anyList(), anyList(), any(SymptomModel.Plan.class));
     }
 
     @Test
